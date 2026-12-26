@@ -1209,7 +1209,7 @@ function dettaglioCategoria(cat, mesi) {
 }
 
 /* ---- vista PATRIMONIO ---- */
-const TIPI_PAT = { deposito: { n: "Conto deposito", c: "var(--p2)" }, tfr: { n: "TFR", c: "var(--p1)", vincolato: true }, altro: { n: "Altro", c: "var(--muted)" } };
+const TIPI_PAT = { deposito: { n: "Conto deposito", c: "var(--p2)" }, tfr: { n: "Fondo pensione (TFR)", c: "var(--p1)", vincolato: true }, altro: { n: "Altro", c: "var(--muted)" } };
 const vociPat = () => S.cfg.patrimonio || [];
 const mesiTra = (a, b) => (+b.slice(0, 4) - +a.slice(0, 4)) * 12 + +b.slice(5, 7) - +a.slice(5, 7);
 // ultimo valore inserito entro quel mese, più le quote mensili maturate da allora
@@ -1228,15 +1228,16 @@ function patrimonio() {
   const liq = saldoAttuale().importo || 0, pac = risparmiAttuali().importo;
   const voci = [{ id: "liq", nome: "Liquidità", c: "var(--av)", v: liq }, { id: "pac", nome: "PAC", c: "var(--inv)", v: pac },
     ...vociPat().map((x) => ({ id: x.id, nome: x.nome, c: TIPI_PAT[x.tipo].c, v: valoreVoce(x), voce: x }))];
+  if (!vociPat().some((x) => x.tipo === "tfr")) voci.splice(2, 0, { id: "nuovo:tfr", nome: TIPI_PAT.tfr.n, c: TIPI_PAT.tfr.c, v: 0, vuota: true });
   return { voci, totale: somma(voci.map((x) => x.v)), vincolato: somma(voci.filter((x) => x.voce?.vincolato).map((x) => x.v)) };
 }
 function formVoce(v, tipo) {
   const ult = v?.storico.slice().sort((a, b) => a.data.localeCompare(b.data)).pop();
   return `<div class="edit" style="padding-top:12px"><div class="grid">
-    <label class="sub">Nome<input class="field" id="pNome" value="${esc(v?.nome || (tipo === "altro" ? "" : TIPI_PAT[tipo].n))}" placeholder="Es. Fondo pensione"></label>
+    <label class="sub">Nome<input class="field" id="pNome" value="${esc(v?.nome || (tipo === "altro" ? "" : TIPI_PAT[tipo].n))}" placeholder="Es. Secondo conto"></label>
     <div class="grid c2"><label class="sub">Valore €<input class="field num" id="pVal" inputmode="decimal" value="${v ? valoreVoce(v).toFixed(2).replace(".", ",") : ""}"></label><label class="sub">Alla data<input class="field" id="pData" type="date" max="${oggi()}" value="${oggi()}"></label></div>
     <label class="sub">Quanto cresce ogni mese € (facoltativo)<input class="field num" id="pMens" inputmode="decimal" value="${v?.mensile ? String(v.mensile).replace(".", ",") : ""}"></label>
-    ${tipo === "tfr" ? `<div class="grid c2"><input class="field num" id="pRal" inputmode="decimal" placeholder="Stipendio lordo annuo €"><button class="btn" id="pStima">Stima la quota mensile</button></div><div class="sub">Il valore maturato è di solito in busta paga. La stima usa la quota di legge (lordo annuo diviso 13,5, meno lo 0,5%) e non conta rivalutazione e tasse.</div>` : `<div class="sub">Usalo per un versamento fisso. Per gli interessi basta aggiornare il valore ogni tanto.</div>`}
+    ${tipo === "tfr" ? `<div class="grid c2"><input class="field num" id="pRal" inputmode="decimal" placeholder="Stipendio lordo annuo €"><button class="btn" id="pStima">Stima la quota mensile</button></div><div class="sub">Se il TFR va in un fondo pensione, copia il valore dalla sua area riservata; se resta in azienda, lo trovi di solito in busta paga. Nella quota mensile puoi contare anche i contributi tuoi e dell'azienda. La stima vale solo per il TFR: usa la quota di legge (lordo annuo diviso 13,5, meno lo 0,5%) e non conta rivalutazione e tasse.</div>` : `<div class="sub">Usalo per un versamento fisso. Per gli interessi basta aggiornare il valore ogni tanto.</div>`}
     <label class="sub" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="pVinc" ${(v ? v.vincolato : TIPI_PAT[tipo].vincolato) ? "checked" : ""} style="width:18px;height:18px"> Vincolato: non lo posso usare subito</label>
     <div class="btns"><button class="btn solid" data-act="patSalva" data-id="${esc(v?.id || "")}" data-tipo="${tipo}">Salva</button><button class="btn" data-act="patAnnulla">Annulla</button>${v ? `<button class="btn warn" data-act="patElimina" data-id="${esc(v.id)}">Elimina</button>` : ""}</div>
     ${ult ? `<div class="sub">Ultimo valore inserito: ${eur(ult.valore)} il ${dataIt(ult.data)}.</div>` : ""}</div></div>`;
@@ -1246,17 +1247,17 @@ function vistaPatrimonio() {
   const dati = mesiDisponibili().slice().reverse(), mesi = [];
   if (dati.length) for (let m = [dati[0], addMesiYm(ymOggi(), -23)].sort()[1]; m <= ymOggi(); m = addMesiYm(m, 1)) mesi.push(m);
   const st = storicoSaldi(mesi), per = (tipo) => mesi.map((m) => somma(vociPat().filter((x) => x.tipo === tipo).map((x) => valoreVoce(x, m))));
-  const serie = [{ n: "Liquidità", c: "var(--av)", v: st.L.map((x) => Math.max(0, x)) }, { n: "Conto deposito", c: "var(--p2)", v: per("deposito") }, { n: "PAC", c: "var(--inv)", v: st.R }, { n: "TFR", c: "var(--p1)", v: per("tfr") }, { n: "Altro", c: "var(--muted)", v: per("altro") }].filter((s) => s.v.some((x) => x > 0));
+  const serie = [{ n: "Liquidità", c: "var(--av)", v: st.L.map((x) => Math.max(0, x)) }, { n: "Conto deposito", c: "var(--p2)", v: per("deposito") }, { n: "PAC", c: "var(--inv)", v: st.R }, { n: "Fondo pensione", c: "var(--p1)", v: per("tfr") }, { n: "Altro", c: "var(--muted)", v: per("altro") }].filter((s) => s.v.some((x) => x > 0));
   const riga = (x) => { const auto = !x.voce, aperto = S.patForm === x.id;
-    const det = x.id === "liq" ? "Si aggiorna con gli export" : x.id === "pac" ? "Tocca per il confronto con S&P 500, Vanguard…" : `${x.voce.mensile ? `+${eur0(x.voce.mensile)} al mese` : "Aggiornato a mano"}${x.voce.vincolato ? " · vincolato" : ""}`;
-    return `<div class="item" data-act="${x.id === "pac" ? "pacApri" : auto ? "patSaldi" : "patApri"}" data-id="${esc(x.id)}"><div style="min-width:0;flex:1"><div class="t" style="display:flex;align-items:center;gap:8px"><i class="dot" style="background:${x.c}"></i>${esc(x.nome)}</div><div class="s"><span>${det}</span></div></div>
-      <div class="a num" style="text-align:right">${eur0(x.v)}<div class="sub" style="font-weight:400">${Math.round(Math.max(0, x.v) / pos * 100)}%</div></div></div>${aperto ? formVoce(x.voce, x.voce.tipo) : ""}`; };
+    const det = x.vuota ? "Tocca per inserire il valore" : x.id === "liq" ? "Si aggiorna con gli export" : x.id === "pac" ? "Tocca per il confronto con S&P 500, Vanguard…" : `${x.voce.mensile ? `+${eur0(x.voce.mensile)} al mese` : "Aggiornato a mano"}${x.voce.vincolato ? " · vincolato" : ""}`;
+    return `<div class="item" data-act="${x.vuota ? "patApri" : x.id === "pac" ? "pacApri" : auto ? "patSaldi" : "patApri"}" data-id="${esc(x.id)}"><div style="min-width:0;flex:1"><div class="t" style="display:flex;align-items:center;gap:8px"><i class="dot" style="background:${x.c}"></i>${esc(x.nome)}</div><div class="s"><span>${det}</span></div></div>
+      <div class="a num" style="text-align:right">${x.vuota ? `<span class="mut">—</span>` : `${eur0(x.v)}<div class="sub" style="font-weight:400">${Math.round(Math.max(0, x.v) / pos * 100)}%</div>`}</div></div>${aperto ? formVoce(x.voce, x.voce?.tipo || "tfr") : ""}`; };
   return `<div class="card hero"><div class="row"><div class="l">Patrimonio totale</div><button class="link" data-act="patChiudi">chiudi</button></div><div class="v num">${eur0(p.totale)}</div>
       <div style="display:flex;gap:2px;height:14px;margin:12px 0 10px">${p.voci.filter((x) => x.v > 0).map((x) => `<i data-tip="${esc(`${x.nome}\n${eur(x.v)} · ${Math.round(x.v / pos * 100)}%`)}" style="flex:${x.v / pos} 1 0;min-width:4px;background:${x.c};border-radius:4px"></i>`).join("")}</div>
       <div class="n num">Disponibile <strong>${eur0(p.totale - p.vincolato)}</strong>${p.vincolato ? ` · vincolato <strong>${eur0(p.vincolato)}</strong>` : ""}</div></div>
     ${!S.cfg.saldoManuale || !S.cfg.risparmi ? `<div class="card"><div class="row"><div class="sub">Per un totale corretto inserisci il saldo reale del conto e il valore del PAC.</div><button class="btn sm" data-act="patSaldi">Inserisci</button></div></div>` : ""}
     <div class="card tight"><div class="list">${p.voci.map(riga).join("")}</div></div>
-    <div class="card"><h2>Aggiungi una voce</h2><div class="btns">${Object.entries(TIPI_PAT).map(([k, t]) => `<button class="btn" data-act="patNuova" data-tipo="${k}">${t.n}</button>`).join("")}</div>${S.patForm?.startsWith("nuovo:") ? `<div style="margin:12px -16px -16px;border-radius:0 0 16px 16px;overflow:hidden">${formVoce(null, S.patForm.slice(6))}</div>` : ""}</div>
+    <div class="card"><h2>Aggiungi una voce</h2><div class="btns">${Object.entries(TIPI_PAT).filter(([k]) => k !== "tfr" || p.voci.every((x) => !x.vuota)).map(([k, t]) => `<button class="btn" data-act="patNuova" data-tipo="${k}">${t.n}</button>`).join("")}</div>${S.patForm?.startsWith("nuovo:") && !p.voci.some((x) => x.id === S.patForm) ? `<div style="margin:12px -16px -16px;border-radius:0 0 16px 16px;overflow:hidden">${formVoce(null, S.patForm.slice(6))}</div>` : ""}</div>
     ${mesi.length > 1 ? `<div class="card"><h2>Nel tempo</h2>${graficoBarre(mesi.map(mCorto), serie, mesi.map((m, i) => `${meseLabel(m)}\nTotale ${eur0(somma(serie.map((s) => s.v[i])))}${serie.map((s) => s.v[i] ? `\n${s.n} ${eur0(s.v[i])}` : "").join("")}`), { H: 230 })}${legenda(serie.map((s) => [s.n, s.c]))}
       <p class="help" style="margin:10px 0 0">Liquidità e PAC sono ricostruiti dai movimenti. Le altre voci compaiono dal primo valore che inserisci: per averle anche nel passato, aggiungi un valore con una data precedente. Il PAC conta i versamenti, finché non ne aggiorni il valore.</p></div>` : ""}`;
 }
@@ -1587,7 +1588,7 @@ function vistaAltro() {
       <p class="help">L'export della banca contiene solo i movimenti, non il saldo di partenza. Inserisci il saldo che vedi oggi in banca: da lì in poi l'app lo aggiorna da sola con i movimenti che importi. Per i risparmi (PAC, fondi) inserisci il valore attuale: i versamenti successivi nella categoria Investimenti si sommano.</p>
       <div class="grid c2" style="margin-bottom:9px"><input class="field num" id="smImporto" inputmode="decimal" placeholder="Liquidità in banca €" value="${S.cfg.saldoManuale?.importo ?? ""}"><input class="field" id="smData" type="date" value="${S.cfg.saldoManuale?.data || oggi()}"></div>
       <div class="grid c2" style="margin-bottom:9px"><input class="field num" id="riImporto" inputmode="decimal" placeholder="Valore del PAC €" value="${S.cfg.risparmi?.importo ?? ""}"><input class="field" id="riData" type="date" value="${S.cfg.risparmi?.data || oggi()}"></div>
-      <div class="btns"><button class="btn" data-act="saldiSalva">Salva saldi</button>${S.cfg.saldoManuale ? `<button class="btn" data-act="saldiReset">Torna al saldo dell'export</button>` : ""}</div>
+      <div class="btns"><button class="btn" data-act="saldiSalva">Salva saldi</button><button class="btn" data-act="patApriVista">Fondo pensione e altre voci</button>${S.cfg.saldoManuale ? `<button class="btn" data-act="saldiReset">Torna al saldo dell'export</button>` : ""}</div>
       ${(() => { const sa = saldoAttuale(), ri = risparmiAttuali(); return `<div class="note num">Oggi: liquidità ${eur(sa.importo || 0)} · risparmi ${eur(ri.importo)} · patrimonio ${eur((sa.importo || 0) + ri.importo)}</div>`; })()}</div>
 
     <div class="card"><h2>Stipendio atteso</h2>
