@@ -1313,8 +1313,16 @@ function confrontoPac() {
   }
   return { mesi, versato, totale, ris, vers: conta };
 }
+function cardValorePac() {
+  const r = S.cfg.risparmi, ora = risparmiAttuali().importo;
+  return `<div class="card"><h2>Valore reale del PAC</h2>
+    <div class="big num">${r ? eur(ora) : "Da inserire"}</div>
+    <p class="help" style="margin-top:4px">${r ? `Avevi inserito ${eur(r.importo)} al ${dataIt(r.data)}. Le rate successive si sommano da sole.` : "Copia il controvalore che vedi oggi nell'app Fineco. Le rate successive si sommeranno da sole."}</p>
+    <div class="grid c2"><label class="sub">Valore oggi in Fineco €<input class="field num" id="pvImporto" inputmode="decimal" placeholder="Es. 3.250,40"></label><label class="sub">Alla data<input class="field" id="pvData" type="date" max="${oggi()}" value="${oggi()}"></label></div>
+    <div class="btns" style="margin-top:10px"><button class="btn solid" data-act="pacValore">Salva valore</button></div></div>`;
+}
 function vistaPac() {
-  const r = confrontoPac(), testa = `<div class="row" style="margin-bottom:10px"><button class="btn sm" data-act="pacIndietro">‹ Patrimonio</button><button class="btn sm" data-act="patSaldi">Aggiorna valore reale</button></div>`;
+  const r = confrontoPac(), testa = `<div class="row" style="margin-bottom:10px"><button class="btn sm" data-act="pacIndietro">‹ Patrimonio</button></div>${cardValorePac()}`;
   if (!r) return testa + `<div class="card"><div class="center">Non trovo versamenti nel PAC. Assegna la categoria Investimenti alle rate.</div></div>`;
   const on = S.cfg.pacVisti || ["fam", "sp", "vw"], vis = on.filter((k) => r.ris[k]), f = r.ris.fam;
   const righe = Object.keys(STRUMENTI).filter((k) => r.ris[k]).sort((a, b) => r.ris[b].oggi - r.ris[a].oggi);
@@ -1578,7 +1586,7 @@ function vistaAltro() {
     <div class="card"><h2>Saldi reali</h2>
       <p class="help">L'export della banca contiene solo i movimenti, non il saldo di partenza. Inserisci il saldo che vedi oggi in banca: da lì in poi l'app lo aggiorna da sola con i movimenti che importi. Per i risparmi (PAC, fondi) inserisci il valore attuale: i versamenti successivi nella categoria Investimenti si sommano.</p>
       <div class="grid c2" style="margin-bottom:9px"><input class="field num" id="smImporto" inputmode="decimal" placeholder="Liquidità in banca €" value="${S.cfg.saldoManuale?.importo ?? ""}"><input class="field" id="smData" type="date" value="${S.cfg.saldoManuale?.data || oggi()}"></div>
-      <div class="grid c2" style="margin-bottom:9px"><input class="field num" id="riImporto" inputmode="decimal" placeholder="Risparmi accumulati €" value="${S.cfg.risparmi?.importo ?? ""}"><input class="field" id="riData" type="date" value="${S.cfg.risparmi?.data || oggi()}"></div>
+      <div class="grid c2" style="margin-bottom:9px"><input class="field num" id="riImporto" inputmode="decimal" placeholder="Valore del PAC €" value="${S.cfg.risparmi?.importo ?? ""}"><input class="field" id="riData" type="date" value="${S.cfg.risparmi?.data || oggi()}"></div>
       <div class="btns"><button class="btn" data-act="saldiSalva">Salva saldi</button>${S.cfg.saldoManuale ? `<button class="btn" data-act="saldiReset">Torna al saldo dell'export</button>` : ""}</div>
       ${(() => { const sa = saldoAttuale(), ri = risparmiAttuali(); return `<div class="note num">Oggi: liquidità ${eur(sa.importo || 0)} · risparmi ${eur(ri.importo)} · patrimonio ${eur((sa.importo || 0) + ri.importo)}</div>`; })()}</div>
 
@@ -1709,6 +1717,10 @@ async function azione(act, d) {
     case "pacVedi": { const v = S.cfg.pacVisti || ["fam", "sp", "vw"]; S.cfg.pacVisti = v.includes(d.k) ? v.filter((k) => k !== d.k) : [...v, d.k]; await salvaCfg(); render(); break; }
     case "pacPrima": { const dal = $("#ppDal").value, quota = parseNum($("#ppQuota").value);
       if (!dal || dal < "2020-01" || !(quota > 0)) S.msg = { tipo: "err", testo: "Servono un mese dal 2020 in poi e la rata." }; else { S.cfg.pacPrima = { dal, quota }; await salvaCfg(); S.msg = { tipo: "ok", testo: "Versamenti precedenti aggiunti al confronto." }; }
+      window.scrollTo(0, 0); render(); break; }
+    case "pacValore": { const v = parseNum($("#pvImporto").value), data = $("#pvData").value;
+      if (v === null || v < 0 || !data || data > oggi()) S.msg = { tipo: "err", testo: "Scrivi il valore del PAC e una data non futura." };
+      else { S.cfg.risparmi = { importo: v, data }; await salvaCfg(); S.msg = { tipo: "ok", testo: `PAC aggiornato: ${eur(v)} al ${dataIt(data)}.` }; }
       window.scrollTo(0, 0); render(); break; }
     case "pacPrimaTogli": S.cfg.pacPrima = null; await salvaCfg(); render(); break;
     case "pacManuale": { const pr = JSON.parse(JSON.stringify(S.cfg.prezzi || {})); let n = 0, strano = "";
