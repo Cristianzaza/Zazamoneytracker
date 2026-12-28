@@ -742,11 +742,6 @@ function insights(ym) {
         d > 0 ? `${eur0(d)} sopra la tua media di ${eur0(media.uscite)}. Per restare in media puoi spendere al massimo ${eur0(Math.max(0, media.uscite - r.uscite) / Math.max(1, gRes + 1))} al giorno fino a fine mese.`
               : `${eur0(-d)} sotto la tua media di ${eur0(media.uscite)}.`);
   }
-  for (const [c, b] of Object.entries(S.cfg.budget)) {
-    const v = r.perCat[c] || 0; if (!corrente || !v) continue;
-    if (v > b) push(85, "warn", `Budget ${c} sforato`, `${eur0(v - b)} oltre il tetto di ${eur0(b)}.`);
-    else if (gOggi >= 5 && v / gOggi * gTot > b * 1.1) push(75, "warn", `Budget ${c} a rischio`, `Restano ${eur0(b - v)} per ${gRes} giorni: ${eur0((b - v) / Math.max(1, gRes + 1))} al giorno, contro i ${eur0(v / gOggi)} al giorno che stai spendendo.`);
-  }
   for (const [c, v] of Object.entries(r.perCat)) {
     const m = media.perCat[c]; if (!m) continue; const att = corrente ? m * gOggi / gTot : m;
     if (v > att * 1.5 && v - att > 60) push(80, "warn", `${c}: ${eur0(v)}, più del solito`, `${eur0(v - att)} oltre il normale per questo punto del mese (di solito ${eur0(m)} in un mese intero).`);
@@ -945,6 +940,7 @@ function vistaOggi() {
     </div>` : ""}
 
     ${bannerAggiorna()}
+    ${bloccoRestano(ym)}
     ${bloccoInsight(ym)}
 
     <div class="kpis">
@@ -1083,6 +1079,45 @@ function vistaScadenze() {
         <div class="list">${ric.map((x) => `<div class="item" style="cursor:default"><div style="min-width:0;flex:1"><div class="t">${esc(x.nome)}</div><div class="s"><span>${x.per} · ${x.n} volte · ultima ${ddmm(x.ultima)}${x.prossima ? ` · prossima ${ddmm(x.prossima)}` : ""}</span></div></div>
           <div style="display:flex;align-items:center;gap:8px"><span class="a num">${eur(x.importo)}</span>${x.prossima ? `<button class="btn sm" data-act="ricScad" data-k="${esc(x.chiave)}">Scadenza</button>` : ""}</div></div>`).join("")}</div></div>`; })()}
     ${chiuse.length ? `<div class="card tight"><div style="padding:14px 14px 4px"><h2>Pagate di recente</h2></div><div class="list">${chiuse.map(rigaScadenza).join("")}</div></div>` : ""}`;
+}
+
+/* ---- "Ti restano": limiti mensili nella home ---- */
+function statoLimiti(ym) {
+  const corrente = ym === ymOggi(), gTot = giorniNelMese(ym), gRes = corrente ? gTot - +oggi().slice(8) : 0;
+  // conto anche i movimenti in attesa: sono soldi già spesi
+  const spese = (S.mesi[ym]?.tx || []).filter((t) => t.importo < 0 && !escl().has(categoria(t)));
+  const gDati = corrente ? Math.max(1, Math.min(+oggi().slice(8), Math.max(+(S.cfg.saldoData?.startsWith(ym) ? S.cfg.saldoData.slice(8) : 0), ...spese.map((t) => +t.data.slice(8))))) : gTot;
+  const tetti = {}; for (const [c, b] of Object.entries(S.cfg.budget)) tetti[c] = b;
+  for (const l of limiti()) if (l.tipo === "cat") tetti[l.chiave] = Math.min(l.limite, tetti[l.chiave] ?? Infinity);
+  const voci = [...Object.entries(tetti).filter(([c]) => !escl().has(c)).map(([c, b]) => ({ cat: c, nome: c, b, tx: spese.filter((t) => categoria(t) === c) })),
+    ...limiti().filter((l) => l.tipo !== "cat").map((l) => ({ nome: l.chiave, parola: radice(l.chiave), b: l.limite, tx: spese.filter((t) => corrisponde({ ...t, inSospeso: false }, l)) }))];
+  for (const v of voci) {
+    v.sp = somma(v.tx.map((t) => -imp(t))); v.resta = v.b - v.sp; v.attesa = somma(v.tx.filter((t) => t.inSospeso).map((t) => -imp(t)));
+    v.f = v.b > 0 ? v.sp / v.b : v.sp > 0 ? 2 : 0; v.alGiorno = Math.max(0, v.resta) / Math.max(1, gRes + 1);
+    // il ritmo ha senso solo con più spese: un affitto pagato in una volta non è "a rischio"
+    v.st = v.resta < -0.005 ? 3 : !corrente ? 0 : v.resta >= 0.005 && v.tx.length >= 3 && gDati >= 5 && v.sp / gDati * gTot > v.b * 1.1 ? 2 : v.f >= 0.8 ? 1 : 0;
+  }
+  voci.sort((a, b) => b.st - a.st || b.f - a.f);
+  return { voci, corrente, gRes, fuori: somma(spese.filter((t) => categoria(t) === "Da categorizzare").map((t) => -imp(t))) };
+}
+function bloccoRestano(ym) {
+  const { voci, corrente, gRes, fuori } = statoLimiti(ym);
+  if (!voci.length) return `<div class="card"><div class="row"><div><strong>Dai un limite alle tue spese</strong><div class="sub">Scegli quanto spendere al mese per categoria: qui vedrai sempre quanto ti resta.</div></div><button class="btn sm solid" style="flex:none" data-act="vaiBudget">Imposta</button></div></div>`;
+  const cat = voci.filter((v) => v.cat), tb = somma(cat.map((v) => v.b)), ts = somma(cat.map((v) => v.sp)), sopra = voci.filter((v) => v.st === 3).length;
+  const riga = (v) => {
+    const over = v.st === 3, c = over ? "var(--out)" : v.st ? "var(--accent)" : "var(--in)";
+    const testo = over ? "Hai superato il limite" : !corrente ? "Rimasto nel limite" : v.resta < 0.005 ? "Limite raggiunto" : v.st === 2 ? `A questo ritmo lo superi: fermati a ${eur0(v.alGiorno)} al giorno` : v.st === 1 ? "Quasi finito" : !v.tx.length ? "Ancora nessuna spesa" : gRes ? `${eur0(v.alGiorno)} al giorno fino a fine mese` : "Ultimo giorno del mese";
+    return `<div class="item" ${v.cat ? `data-act="filtraCat" data-cat="${esc(v.cat)}"` : `data-act="vediParola" data-q="${esc(v.parola)}"`} style="display:block"><div class="row"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(v.nome)}</span>
+      <span class="num ${over ? "out" : ""}" style="white-space:nowrap"><span class="sub">${over ? "oltre di" : corrente ? "ti restano" : "avanzati"}</span> <strong style="font-size:18px">${eur0(Math.abs(v.resta))}</strong></span></div>
+      <div class="bar" style="margin:7px 0 6px"><i style="width:${Math.min(100, v.f * 100)}%;background:${c}"></i></div>
+      <div class="row sub num" style="align-items:flex-start"><span class="${over ? "out" : ""}">${v.st >= 2 ? "⚠︎ " : ""}${testo}</span><span style="white-space:nowrap">${eur0(v.sp)} di ${eur0(v.b)}</span></div>${v.attesa ? `<div class="sub num">Compresi ${eur0(v.attesa)} in attesa di conferma</div>` : ""}</div>`; };
+  const vis = Math.max(6, voci.filter((v) => v.st).length), nuovoMese = !corrente && ym === mesiDisponibili()[0] && ym < ymOggi();
+  return `<div class="card tight" id="restano"><div style="padding:14px 16px 6px"><h2 style="margin-bottom:4px">${corrente ? "Quanto ti resta" : `Limiti di ${meseLabel(ym)}`}<button class="link" style="padding:0" data-act="vaiBudget">modifica</button></h2>
+      <div class="sub num">${cat.length > 1 ? `In tutto ${ts > tb ? `sei oltre di ${eur0(ts - tb)}` : `${corrente ? "ti restano" : "sono avanzati"} ${eur0(tb - ts)}`} su ${eur0(tb)}. ` : ""}${sopra ? `<span class="out">${sopra} ${sopra === 1 ? "limite superato" : "limiti superati"}.</span>` : "Nessun limite superato."}</div>
+      ${nuovoMese ? `<div class="sub" style="margin-top:4px">A ${meseLabel(ymOggi())} i limiti ripartono da zero: carica un export per seguirli.</div>` : ""}</div>
+    <div class="list">${voci.slice(0, vis).map(riga).join("")}</div>
+    ${voci.length > vis ? `<details style="padding:4px 0"><summary style="padding:0 16px">Altri ${voci.length - vis}</summary><div class="list">${voci.slice(vis).map(riga).join("")}</div></details>` : ""}
+    ${fuori > 0.5 ? `<div class="row" style="padding:10px 16px;border-top:1px solid var(--soft)"><span class="sub num">${eur0(fuori)} di spese senza categoria non sono contati qui.</span><button class="btn sm" style="flex:none" data-act="vaiCoda">Assegna</button></div>` : ""}</div>`;
 }
 
 /* ---- vista ANALISI ---- */
@@ -1639,8 +1674,8 @@ function vistaBudget() {
       <div style="font-size:22px;font-weight:600" class="num ${totS > totB ? "out" : ""}">${eur(totS)} <span class="sub" style="font-weight:400;font-size:15px">su ${eur(totB)}</span></div>
       <div class="spacer"></div><div class="bar tall"><i style="width:${Math.min(100, totS / totB * 100)}%;background:${totS > totB ? "var(--out)" : "var(--in)"}"></i></div>
       ${corrente && totB > totS ? `<div class="note num">Restano ${eur(totB - totS)}: circa ${eur(( totB - totS) / Math.max(1, giorniResidui + 1))} al giorno fino a fine mese.</div>` : ""}</div>` : ""}
-    <div class="card"><h2>Tetti mensili per categoria</h2>
-      <p class="help">La media è calcolata sugli ultimi ${media.n || 0} mesi chiusi: parti da lì e stringi dove vuoi risparmiare. Lascia vuoto dove non ti serve un limite.</p>
+    <div class="card" id="cardBudget"><h2>Limiti mensili per categoria</h2>
+      <p class="help">${media.n ? `La media è calcolata sugli ultimi ${media.n} mesi chiusi: parti da lì e stringi dove vuoi risparmiare. ` : ""}Lascia vuoto dove non ti serve un limite. Quanto ti resta lo vedi nella scheda Mese.</p>
       ${cats.map((c) => {
         const b = S.cfg.budget[c], sp = r.perCat[c] || 0, m = media.perCat[c] || 0, sfora = b && sp > b;
         return `<div class="catrow" style="margin-bottom:16px"><div class="row">
@@ -1648,7 +1683,8 @@ function vistaBudget() {
           <div style="display:flex;align-items:center;gap:6px"><input class="field num" data-act="budget" data-cat="${esc(c)}" type="number" inputmode="decimal" placeholder="—" value="${b ?? ""}" style="width:92px;text-align:right;min-height:38px;padding:8px 10px;${sfora ? "border-color:#E3C4C0" : ""}"><span class="sub">€</span></div></div>
           ${b ? `<div class="bar"><i style="width:${Math.min(100, sp / b * 100)}%;background:${sfora ? "var(--out)" : colore(c)}"></i></div>` : ""}
           ${sfora ? `<div class="sub out num" style="margin-top:4px">Sforato di ${eur(sp - b)}</div>` : ""}</div>`;
-      }).join("")}</div>`;
+      }).join("")}
+      ${(() => { const altre = tutteCategorie().filter((c) => !cats.includes(c) && !escl().has(c) && !ENTRATE_CAT.includes(c)); return altre.length ? `<details ${cats.length ? "" : "open"}><summary>Altre categorie</summary>${altre.map((c) => `<div class="row" style="padding:7px 0"><span>${esc(c)}</span><div style="display:flex;align-items:center;gap:6px"><input class="field num" data-act="budget" data-cat="${esc(c)}" type="number" inputmode="decimal" placeholder="—" style="width:92px;text-align:right;min-height:38px;padding:8px 10px"><span class="sub">€</span></div></div>`).join("")}</details>` : ""; })()}</div>`;
 }
 
 /* ---- vista ALTRO: obiettivi, import, impostazioni ---- */
@@ -1838,6 +1874,8 @@ async function azione(act, d) {
       if (!v) { v = { id: uid(), tipo: d.tipo, storico: [] }; S.cfg.patrimonio = [...vociPat(), v]; }
       Object.assign(v, dati); v.storico = [...v.storico.filter((x) => x.data !== data), { data, valore }];
       S.patForm = null; await salvaCfg(); S.msg = { tipo: "ok", testo: `${nome}: ${eur(valore)} al ${dataIt(data)}.` }; render(); break; }
+    case "vaiBudget": S.tab = "piani"; render(); $("#cardBudget").scrollIntoView({ block: "start" }); window.scrollBy(0, -($("header")?.offsetHeight || 0) - 10); break;
+    case "vediParola": S.q = d.q; S.filtroCat = null; S.filtroMese = S.mese; S.tab = "movimenti"; S.aperto = null; window.scrollTo(0, 0); render(); break;
     case "vaiAnalisi": S.tab = "analisi"; S.periodo = "mese"; window.scrollTo(0, 0); render(); break;
     case "periodo": S.periodo = d.p; if (d.p === "custom" && !S.da) { const m = mesiDisponibili(); S.da = m[m.length - 1]; S.a = m[0]; } render(); break;
     case "wiz": S.pat = false; S.wiz = true; S.msg = null; window.scrollTo(0, 0); render(); break;
