@@ -155,6 +155,15 @@ details summary{cursor:pointer;color:var(--slate);font-size:14.5px;font-weight:6
 #tip{position:fixed;z-index:20;max-width:240px;background:var(--ink);color:var(--canvas);border-radius:10px;padding:8px 11px;font-size:13px;line-height:1.45;white-space:pre-line;pointer-events:none;font-variant-numeric:tabular-nums;box-shadow:0 4px 16px rgba(0,0,0,.25)}
 @media (max-width:480px){.kpi:last-child:nth-child(3){grid-column:1/-1}}
 .hpat{background:none;border:0;color:var(--headtx);font-size:13px;font-weight:600;padding:6px 0;min-height:32px;text-align:left}
+.guida{padding:6px 16px}
+.guida summary{list-style:none;min-height:52px;gap:10px}
+.guida summary::-webkit-details-marker{display:none}
+.guida[open] summary>span:last-child{transform:rotate(180deg)}
+.guida[open]{padding-bottom:10px}
+.tornaGuida{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(74px + var(--sab));z-index:6;background:var(--ink);color:var(--canvas);border:0;border-radius:999px;padding:11px 18px;min-height:44px;font-size:14.5px;font-weight:600;box-shadow:0 4px 16px rgba(0,0,0,.25)}
+@media (min-width:901px){.tornaGuida{bottom:24px}}
+@keyframes lampo{0%,60%{box-shadow:0 0 0 3px var(--av)}100%{box-shadow:0 0 0 3px transparent}}
+.lampo{animation:lampo 1.8s ease-out}
 .seg{display:flex;gap:6px;overflow-x:auto;margin:0 -12px 12px;padding:0 12px;scrollbar-width:none}
 .seg::-webkit-scrollbar{display:none}
 .seg .chip{flex:none}
@@ -284,7 +293,7 @@ const S = {
   user: null, mesi: {},                    // mesi[ym] = { tx: [...] }
   cfg: null, scad: null, ob: null,
   tab: "oggi", mese: ymOggi(), msg: null, aperto: null, q: "", filtroMese: null, mostraSospesi: false, sync: "",
-  periodo: "mese", da: null, a: null, catAn: null, wiz: false, wizAperto: false, pat: false, patForm: null, pacView: false, sim: null,
+  periodo: "mese", da: null, a: null, catAn: null, wiz: false, wizAperto: false, guida: false, guidaAperta: null, daGuida: false, pat: false, patForm: null, pacView: false, sim: null,
 };
 const CFG_DEFAULT = () => ({
   categorie: [...CAT_DEFAULT], esclusi: [...NON_SPESE], budget: {}, regole: [],
@@ -852,8 +861,9 @@ function render() {
     <main>
       ${S.msg ? `<div class="msg ${S.msg.tipo}"><span>${esc(S.msg.testo)}</span><button data-act="chiudiMsg">×</button></div>` : ""}
       ${!usaFirebase ? `<div class="msg warn"><span>Modalità locale: i dati restano su questo dispositivo.</span><button class="btn sm" data-act="setup" style="margin-left:auto;font-size:13px">Collega Firebase</button></div>` : ""}
-      ${({ wiz: vistaWizard, pat: () => S.pacView ? vistaPac() : vistaPatrimonio(), oggi: vistaOggi, movimenti: vistaMovimenti, analisi: vistaAnalisi, scadenze: vistaScadenze, piani: vistaPiani, budget: vistaPiani, altro: vistaAltro })[S.wiz ? "wiz" : S.pat ? "pat" : S.tab]()}
+      ${({ guida: vistaGuida, wiz: vistaWizard, pat: () => S.pacView ? vistaPac() : vistaPatrimonio(), oggi: vistaOggi, movimenti: vistaMovimenti, analisi: vistaAnalisi, scadenze: vistaScadenze, piani: vistaPiani, budget: vistaPiani, altro: vistaAltro })[S.guida ? "guida" : S.wiz ? "wiz" : S.pat ? "pat" : S.tab]()}
     </main>
+    ${S.daGuida && !S.guida ? `<button class="tornaGuida" data-act="guida">‹ Torna alla guida</button>` : ""}
     <nav class="bottom">${TABS.map(([k, l, ic]) => `<button data-tab="${k}" class="${S.tab === k ? "on" : ""}">${ic}${l}</button>`).join("")}</nav>
     <input type="file" id="fileXlsx" accept=".xlsx,.xls,.csv" hidden>
     <input type="file" id="fileJson" accept=".json" hidden>`;
@@ -897,7 +907,7 @@ function bindLogin() {
 
 /* ---- vista MESE ---- */
 function vistaOggi() {
-  if (!Object.keys(S.mesi).length) return `<div class="card"><div class="center" style="padding-bottom:16px"><strong style="color:var(--ink);font-size:17px">Cominciamo dai movimenti</strong><br>Da quale banca li esporti?</div><div class="btns" style="justify-content:center"><button class="btn solid" data-act="banca" data-b="fineco">Fineco</button><button class="btn" data-act="banca" data-b="altra">Un'altra banca</button></div></div>`;
+  if (!Object.keys(S.mesi).length) return `<div class="card"><div class="center" style="padding-bottom:16px"><strong style="color:var(--ink);font-size:17px">Cominciamo dai movimenti</strong><br>Da quale banca li esporti?</div><div class="btns" style="justify-content:center"><button class="btn solid" data-act="banca" data-b="fineco">Fineco</button><button class="btn" data-act="banca" data-b="altra">Un'altra banca</button></div><div style="text-align:center;margin-top:8px"><button class="link" data-act="guida">Prima leggo la guida</button></div></div>`;
   const ym = S.mese, r = riepilogo(ym), corrente = ym === ymOggi(), oggiIso = oggi();
   const giorniTot = giorniNelMese(ym), giornoOggi = corrente ? +oggiIso.slice(8) : giorniTot, giorniResidui = corrente ? giorniTot - giornoOggi : 0;
   const netto = r.entrate - r.uscite, media = mediaMensile();
@@ -1079,6 +1089,88 @@ function vistaScadenze() {
         <div class="list">${ric.map((x) => `<div class="item" style="cursor:default"><div style="min-width:0;flex:1"><div class="t">${esc(x.nome)}</div><div class="s"><span>${x.per} · ${x.n} volte · ultima ${ddmm(x.ultima)}${x.prossima ? ` · prossima ${ddmm(x.prossima)}` : ""}</span></div></div>
           <div style="display:flex;align-items:center;gap:8px"><span class="a num">${eur(x.importo)}</span>${x.prossima ? `<button class="btn sm" data-act="ricScad" data-k="${esc(x.chiave)}">Scadenza</button>` : ""}</div></div>`).join("")}</div></div>`; })()}
     ${chiuse.length ? `<div class="card tight"><div style="padding:14px 14px 4px"><h2>Pagate di recente</h2></div><div class="list">${chiuse.map(rigaScadenza).join("")}</div></div>` : ""}`;
+}
+
+/* ---- guida ---- */
+// voce: [titolo, testo, scheda, sezione da aprire]; "pat", "pac" e "wiz" sono le pagine senza scheda
+const GUIDA = () => [
+  ["Aggiornare i movimenti", "Ogni quanto vuoi, meglio una volta a settimana", [
+    ["Carica l'export della banca", "La procedura guidata ti dà le date da cercare e ti fa caricare il file, Excel o CSV. Puoi ricaricare anche giorni già importati: i doppioni vengono scartati.", "wiz"],
+    ["Movimenti in attesa", "I pagamenti non ancora confermati dalla banca hanno l'etichetta \"in attesa\". Al prossimo export vengono sostituiti da quelli definitivi, e categoria, nota e quota restano. In Movimenti li vedi spuntando \"Includi i movimenti non ancora contabilizzati\"."],
+    ["Spese in contanti", "Le aggiungi a mano con \"Aggiungi una spesa a mano\". Contano nelle spese ma non toccano la liquidità, perché quei soldi sono già usciti col prelievo.", "movimenti"],
+  ]],
+  ["Categorie", "Assegnarle, crearle e farle imparare all'app", [
+    ["Assegna una categoria", "In \"Da categorizzare\" tocca quella giusta: l'app se la ricorda per lo stesso negozio. Per cambiarla dopo, tocca il movimento nell'elenco.", "movimenti"],
+    ["PayPal, Satispay e simili", "Non dicono cosa hai comprato, quindi la categoria va scelta ogni volta. Qui puoi aggiungere altri nomi da trattare così.", "altro", "Intermediari di pagamento"],
+    ["Crea, rinomina, dai una priorità", "Ogni categoria è essenziale, utile o superflua: i grafici e i consigli usano queste priorità. \"Escludi\" serve per ciò che non è una spesa, come i giroconti.", "altro", "Categorie"],
+    ["Regole personali", "Se nella descrizione c'è una certa parola, la categoria è sempre quella.", "altro", "Regole personali"],
+  ]],
+  ["Limiti e avvisi", "Quanto puoi ancora spendere questo mese", [
+    ["Imposta i limiti", "Scrivi un tetto mensile accanto alle categorie che vuoi tenere d'occhio.", "piani", "Limiti mensili per categoria"],
+    ["Guarda quanto ti resta", "Nella scheda Mese, \"Quanto ti resta\" mostra ogni limite, con in cima quelli superati o a rischio. Le spese senza categoria non sono contate. Gli avvisi si vedono aprendo l'app: non arrivano notifiche.", "oggi", ["Quanto ti resta", "Limiti di"]],
+    ["Prova un limite prima di fissarlo", "\"E se mi do un limite?\" calcola quanto risparmieresti in un anno, anche per un solo negozio o una parola, e dove potresti mettere quei soldi.", "piani", "E se mi do un limite?"],
+  ]],
+  ["La scheda Mese", "Il riassunto di com'è messo il mese", [
+    ["Libero fino a fine mese", "È la liquidità, meno le scadenze da pagare, più lo stipendio se deve ancora arrivare, meno le spese ipotetiche del mese. Sotto trovi quanto fa al giorno. Compare solo sul mese in corso.", "oggi"],
+    ["Cosa noto", "Le osservazioni più importanti: ritmo di spesa, categorie sopra il solito, confronto col mese prima.", "oggi", "Cosa noto"],
+    ["Cambia mese", "Usa le frecce in alto, o tocca il nome del mese per l'elenco. Toccando una categoria si aprono i suoi movimenti."],
+  ]],
+  ["Spese condivise", "Quando anticipi tu per gli altri", [
+    ["Segna la tua quota", "Tocca il movimento e scegli ÷2, ÷3… oppure scrivi la tua quota: nelle spese conta solo quella.", "movimenti"],
+    ["Quando ti rimborsano", "Assegna al bonifico ricevuto la categoria \"Rimborsi condivisi\": così non conta come entrata."],
+  ]],
+  ["Scadenze", "Bollette, affitto, abbonamenti", [
+    ["Aggiungi una scadenza", "Scrivi importo, data e ogni quanto si ripete. Quando arriva un movimento compatibile si segna pagata da sola e crea la successiva.", "scadenze", "Nuova scadenza"],
+    ["Ricorrenti riconosciute", "L'app trova da sola le spese che tornano regolarmente: con un tocco diventano scadenze.", "scadenze", "Ricorrenti riconosciute"],
+  ]],
+  ["Analisi", "Grafici di un mese o di periodi lunghi", [
+    ["Scegli il periodo", "Mese, 3, 6 o 12 mesi, anno, tutto o un intervallo tuo. I periodi finiscono al mese scelto in alto. Tocca un punto del grafico per leggere i valori.", "analisi"],
+    ["Cosa trovi", "Il percorso dei soldi dalle entrate alle spese, il ritmo giorno per giorno, l'andamento nei mesi e il dettaglio di ogni categoria con i negozi.", "analisi", "Dove vanno i soldi"],
+  ]],
+  ["Piani e obiettivi", "Guardare avanti", [
+    ["Proiezione a 6 mesi", "Stima la liquidità a fine mese con stipendio, spese medie, PAC e scadenze.", "piani", "Proiezione liquidità"],
+    ["Spese ipotetiche", "Aggiungi una vacanza o un acquisto e vedi l'effetto, senza toccare i movimenti veri.", "piani", "E se…"],
+    ["Obiettivi di risparmio", "Dai un importo e una data: vedi quanto manca e se il ritmo basta. I versamenti nell'obiettivo li segni tu.", "piani", "Obiettivi di risparmio"],
+  ]],
+  ["Patrimonio, PAC e fondo pensione", "Tutto quello che hai, in un posto", [
+    ["Patrimonio totale", "Si apre toccando \"Patrimonio\" in alto. Somma liquidità, PAC, fondo pensione, conto deposito e altre voci, e separa ciò che è vincolato.", "pat"],
+    ["Valore del PAC", "Tocca la riga PAC e scrivi il valore che vedi oggi in banca. Le rate successive si sommano da sole, i guadagni no: aggiornalo ogni tanto.", "pac", "Valore reale del PAC"],
+    ["Confronto con altri investimenti", "Sempre nella pagina del PAC: scegli in cosa investi e vedi come sarebbero andati gli stessi versamenti altrove. I prezzi nuovi vanno aggiornati in fondo alla pagina.", "pac", "In cosa investe il tuo PAC"],
+    ["Fondo pensione e conto deposito", "Tocca la riga, o \"Aggiungi una voce\", e inserisci il valore. Se cresce ogni mese puoi indicare di quanto.", "pat", "Aggiungi una voce"],
+  ]],
+  ["Saldo e stipendio", "Le due cose che rendono giusti i calcoli", [
+    ["Saldo reale", "Scrivi quanto hai in banca oggi: da lì l'app lo aggiorna con i movimenti che carichi.", "altro", "Saldi reali"],
+    ["Stipendio atteso", "Serve per \"Libero fino a fine mese\" e per la proiezione.", "altro", "Stipendio atteso"],
+  ]],
+  ["Account, backup e altri dispositivi", "Non perdere nulla", [
+    ["Backup", "Scaricalo ogni tanto, e sempre prima di cambiamenti importanti: contiene tutto. \"Ripristina\" sostituisce i dati attuali con quelli del file.", "altro", "Backup e account"],
+    ["Password e uscita", "\"Cambia password\" ti manda un'email. \"Esci\" toglie anche la copia dei dati dal dispositivo.", "altro", "Backup e account"],
+    ...(usaFirebase ? [["Altri dispositivi e altre persone", "Crea un link d'invito e aprilo sull'altro dispositivo, poi entra col tuo account. Un'altra persona ha bisogno di un suo utente, e nell'app vede solo i propri dati.", "altro", "Invita una persona"]] : [["Usarla su più dispositivi", "Ora i dati restano solo qui. Per averli ovunque collega Firebase.", "altro", "Backup e account"]]),
+    ["Metterla nella schermata Home", "Su iPhone e iPad: in Safari tocca Condividi, poi \"Aggiungi alla schermata Home\"."],
+  ]],
+  ["Se qualcosa non torna", "Le risposte più frequenti", [
+    ["Il saldo è sbagliato", "Inserisci il saldo reale: l'export da solo può non bastare.", "altro", "Saldi reali"],
+    ["Una spesa non compare nei limiti", "Quasi sempre è senza categoria, o in una categoria esclusa.", "movimenti"],
+    ["Un'entrata sembra uno stipendio in più", "Se è un rimborso di amici usa \"Rimborsi condivisi\", se è uno spostamento tra conti tuoi usa \"Giroconti\".", "movimenti"],
+    ["Non vedo le novità dell'app", "Chiudila e riaprila. Se non basta, apri l'indirizzo in Safari e ricarica la pagina."],
+  ]],
+];
+function vistaGuida() {
+  const passi = [
+    [tutti().length > 0, "Carica i movimenti", "wiz", ""],
+    [!!S.cfg.saldoManuale, "Inserisci il saldo reale", "altro", "Saldi reali"],
+    [S.cfg.stipendio?.importo > 0, "Inserisci lo stipendio", "altro", "Stipendio atteso"],
+    [tutti().length > 0 && !tutti().some(daConfermare), "Assegna le categorie mancanti", "movimenti", ""],
+    [Object.keys(S.cfg.budget).length + limiti().length > 0, "Dai un limite a qualche categoria", "piani", "Limiti mensili per categoria"],
+    [S.scad.items.length > 0, "Aggiungi affitto, bollette e abbonamenti", "scadenze", ""],
+  ], fatti = passi.filter((p) => p[0]).length;
+  const vai = (t, h) => `data-act="guidaVai" data-t="${t}" data-h="${esc(JSON.stringify([].concat(h || [])))}"`;
+  return `<div class="card"><h2>Guida <button class="link" style="padding:0" data-act="guidaChiudi">chiudi</button></h2>
+      <p class="help" style="margin:0">Tocca un argomento per leggerlo, e "Portami lì" per aprire il punto giusto dell'app.</p></div>
+    <div class="card tight"><div style="padding:14px 16px 6px"><h2 style="margin:0">Per iniziare <small>${fatti} di ${passi.length}</small></h2></div>
+      <div class="list">${passi.map(([ok, t, tab, h]) => `<div class="item" ${vai(tab, h)}><span style="display:flex;align-items:center;gap:10px;min-width:0"><span style="flex:none;width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:13px;${ok ? "background:var(--in);color:var(--surface)" : "border:2px solid var(--line)"}">${ok ? "✓" : ""}</span><span class="${ok ? "mut" : ""}">${t}</span></span><span class="mut">›</span></div>`).join("")}</div></div>
+    ${GUIDA().map(([t, sotto, voci], i) => `<details class="card guida" data-g="${i}" ${S.guidaAperta === i ? "open" : ""}><summary><span style="flex:1"><span style="color:var(--ink);font-size:16px">${t}</span><span class="sub" style="display:block;font-weight:400">${sotto}</span></span><span class="mut" aria-hidden="true">⌄</span></summary>
+      ${voci.map(([n, testo, tab, h]) => `<div style="padding:12px 0;border-top:1px solid var(--soft);margin-top:${n === voci[0][0] ? 10 : 0}px"><strong>${n}</strong><div class="sub" style="line-height:1.55;margin-top:3px;font-size:14px">${testo}</div>${tab ? `<button class="btn sm" style="margin-top:9px" ${vai(tab, h)}>Portami lì</button>` : ""}</div>`).join("")}</details>`).join("")}`;
 }
 
 /* ---- "Ti restano": limiti mensili nella home ---- */
@@ -1582,6 +1674,7 @@ let ultimaW = document.documentElement.clientWidth;
 window.addEventListener("resize", debounce(() => { const w = document.documentElement.clientWidth; if (w !== ultimaW) { ultimaW = w; if (S.cfg && (S.pat || ["analisi", "piani"].includes(S.tab))) render(); } }, 200));
 
 function bindNuovo() {
+  document.querySelectorAll(".guida").forEach((g) => g.addEventListener("toggle", () => { const i = +g.dataset.g; if (g.open) S.guidaAperta = i; else if (S.guidaAperta === i) S.guidaAperta = null; }));
   nascondiTip();
   const su = (id, ev, fn) => { const el = $(id); if (el) el[ev] = () => fn(el); };
   su("#anDa", "onchange", (el) => { if (el.value) { S.da = el.value; render(); } });
@@ -1692,6 +1785,7 @@ function vistaAltro() {
   const media = mediaMensile(), stip = S.cfg.stipendio || {}, n = tutti().length;
   const periodo = n ? `${tutti().reduce((m, t) => t.data < m ? t.data : m, "9999")} → ${tutti().reduce((m, t) => t.data > m ? t.data : m, "0000")}` : "—";
   return `
+    <div class="card"><div class="row"><div><strong>Guida</strong><div class="sub">Come funziona l'app e dove si trova ogni cosa.</div></div><button class="btn sm solid" style="flex:none" data-act="guida">Apri</button></div></div>
     <div class="card"><h2>Aggiorna con un nuovo export</h2>
       <p class="help">Scarica l'Excel dei movimenti dalla tua banca (anche di metà mese, anche sovrapposto al precedente): i movimenti già presenti vengono riconosciuti, quelli in attesa sostituiti dalla versione definitiva, e il saldo si aggiorna.</p>
       <div class="btns"><button class="btn solid" data-act="wiz">${altraBanca() ? "Procedura guidata" : "Procedura guidata Fineco"}</button><button class="btn" data-act="import">Ho già il file</button></div>
@@ -1749,7 +1843,7 @@ function bind() {
   bindNuovo();
   const sel = $("#selMese"); if (sel) sel.onchange = () => { S.mese = sel.value; S.filtroMese = null; render(); };
   document.querySelectorAll("[data-act='filtraCat']").forEach((el) => el.onclick = () => { S.filtroCat = el.dataset.cat || null; S.filtroMese = S.filtroCat ? S.mese : S.filtroMese; S.tab = "movimenti"; S.aperto = null; window.scrollTo(0, 0); render(); });
-  document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => { S.wiz = false; S.pat = false; S.tab = b.dataset.tab; S.aperto = null; window.scrollTo(0, 0); render(); });
+  document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => { S.guida = false; S.daGuida = false; S.wiz = false; S.pat = false; S.tab = b.dataset.tab; S.aperto = null; window.scrollTo(0, 0); render(); });
   document.querySelectorAll(".chart .col").forEach((c) => c.onclick = () => { S.mese = c.dataset.mese; render(); });
   const cerca = $("#cerca"); if (cerca) cerca.oninput = debounce(() => { S.q = cerca.value; renderKeepFocus("#cerca"); }, 250);
   const fmSel = $("#filtroMese"); if (fmSel) fmSel.onchange = () => { S.filtroMese = fmSel.value; render(); };
@@ -1841,7 +1935,7 @@ async function azione(act, d) {
     case "stipSalva": S.cfg.stipendio = { importo: parseNum($("#stipImporto").value) || 0, giorno: +$("#stipGiorno").value || 27 }; await salvaCfg(); S.msg = { tipo: "ok", testo: "Stipendio salvato." }; render(); break;
     case "escludi": S.cfg.esclusi = escl().has(d.cat) ? S.cfg.esclusi.filter((c) => c !== d.cat) : [...S.cfg.esclusi, d.cat]; await salvaCfg(); render(); break;
     case "mesePrev": case "meseNext": { const mm = mesiDisponibili(); const i = mm.indexOf(S.mese); const j = act === "meseNext" ? i - 1 : i + 1; if (mm[j]) { S.mese = mm[j]; S.filtroMese = null; render(); } break; }
-    case "patApriVista": S.wiz = false; S.pat = true; S.pacView = false; S.patForm = null; S.msg = null; window.scrollTo(0, 0); render(); break;
+    case "patApriVista": S.guida = false; S.wiz = false; S.pat = true; S.pacView = false; S.patForm = null; S.msg = null; window.scrollTo(0, 0); render(); break;
     case "pacApri": S.pacView = true; S.msg = null; window.scrollTo(0, 0); render(); break;
     case "pacIndietro": S.pacView = false; S.msg = null; window.scrollTo(0, 0); render(); break;
     case "pacVedi": { const v = pacVisti(); S.cfg.pacVisti = v.includes(d.k) ? v.filter((k) => k !== d.k) : [...v, d.k]; await salvaCfg(); render(); break; }
@@ -1878,8 +1972,19 @@ async function azione(act, d) {
     case "vediParola": S.q = d.q; S.filtroCat = null; S.filtroMese = S.mese; S.tab = "movimenti"; S.aperto = null; window.scrollTo(0, 0); render(); break;
     case "vaiAnalisi": S.tab = "analisi"; S.periodo = "mese"; window.scrollTo(0, 0); render(); break;
     case "periodo": S.periodo = d.p; if (d.p === "custom" && !S.da) { const m = mesiDisponibili(); S.da = m[m.length - 1]; S.a = m[0]; } render(); break;
-    case "wiz": S.pat = false; S.wiz = true; S.msg = null; window.scrollTo(0, 0); render(); break;
+    case "wiz": S.guida = false; S.pat = false; S.wiz = true; S.msg = null; window.scrollTo(0, 0); render(); break;
     case "banca": S.cfg.banca = d.b; S.cfg.finecoUrl = ""; S.wizAperto = false; await salvaCfg(); S.wiz = true; S.pat = false; window.scrollTo(0, 0); render(); break;
+    case "guida": S.guida = true; S.daGuida = false; S.wiz = false; S.pat = false; S.msg = null; render();
+      { const g = S.guidaAperta !== null && $(`[data-g="${S.guidaAperta}"]`); if (g) { g.scrollIntoView({ block: "start" }); window.scrollBy(0, -($("header")?.offsetHeight || 0) - 10); } else window.scrollTo(0, 0); } break;
+    case "guidaChiudi": S.guida = false; S.guidaAperta = null; window.scrollTo(0, 0); render(); break;
+    case "guidaVai": {
+      const h = JSON.parse(d.h); S.guida = false; S.daGuida = true; S.wiz = d.t === "wiz"; S.pat = d.t === "pat" || d.t === "pac"; S.pacView = d.t === "pac"; S.patForm = null; S.aperto = null;
+      if (!S.wiz && !S.pat) S.tab = d.t;
+      if (d.t === "movimenti") { S.q = ""; S.filtroCat = null; }
+      render(); window.scrollTo(0, 0);
+      const el = h.length && [...document.querySelectorAll("main h2")].find((x) => h.some((t) => x.textContent.trim().startsWith(t)));
+      if (el) { const c = el.closest(".card"); c.scrollIntoView({ block: "start" }); window.scrollBy(0, -($("header")?.offsetHeight || 0) - 10); c.classList.add("lampo"); }
+      break; }
     case "wizChiudi": S.wiz = false; S.wizAperto = false; render(); break;
     case "simProponi": S.sim = { ...S.sim, tipo: d.t, chiave: d.k, limite: +d.l }; render(); break;
     case "limSalva": { const e = effettoLimite(S.sim); if (!S.sim.chiave || !e.nMov) { S.msg = { tipo: "err", testo: "Scegli prima una spesa che compaia nei tuoi movimenti." }; render(); return; }
