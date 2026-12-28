@@ -7,7 +7,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Finanze">
 <meta name="theme-color" content="#101C22">
-<link rel="manifest" href="manifest.json">
+<script>
+  // Invito aperto su iPhone/iPad: senza manifest l'icona nella Home conserva l'indirizzo completo, col collegamento.
+  if (!(/^#i=/.test(location.hash) && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1))))
+    document.head.insertAdjacentHTML("beforeend", '<link rel="manifest" href="manifest.json">');
+</script>
 <link rel="apple-touch-icon" href="icon.png">
 <title>Finanze</title>
 
@@ -286,7 +290,7 @@ const CFG_DEFAULT = () => ({
   categorie: [...CAT_DEFAULT], esclusi: [...NON_SPESE], budget: {}, regole: [],
   memoria: { esatti: {}, token: {} },
   stipendio: { importo: 0, giorno: 27 },
-  catInfo: {}, rimappa: {}, opachi: [], saldoManuale: null, risparmi: null, limiti: [], patrimonio: [], pacPrima: null, pacVisti: null, prezzi: {}, avKey: "", finecoUrl: "",
+  catInfo: {}, rimappa: {}, opachi: [], saldoManuale: null, risparmi: null, limiti: [], patrimonio: [], pacPrima: null, pacVisti: null, prezzi: {}, avKey: "", finecoUrl: "", banca: null, fondo: null,
   saldo: null, saldoData: null, ultimoImport: null,
 });
 
@@ -294,11 +298,30 @@ const CFG_DEFAULT = () => ({
 // La configurazione può anche essere incollata dentro l'app (viene salvata sul dispositivo).
 let cfgDispositivo = null;
 try { cfgDispositivo = JSON.parse(localStorage.getItem("fin:firebaseConfig") || "null"); } catch {}
+const togliInvito = () => history.replaceState(null, "", location.pathname + location.search);
+function leggiInvito(txt) {
+  const m = String(txt).match(/#i=([\w-]+)/); if (!m) return null;
+  try {
+    const c = JSON.parse(atob(m[1].replace(/-/g, "+").replace(/_/g, "/")));
+    if (!/^AIza[\w-]{20,60}$/.test(c.k) || !/^[a-z0-9-]{4,40}$/.test(c.p) || !/^[\w:]{5,90}$/.test(c.a)) return null;
+    return { apiKey: c.k, authDomain: `${c.p}.firebaseapp.com`, projectId: c.p, appId: c.a };
+  } catch { return null; }
+}
+const creaInvito = () => location.origin + location.pathname + "#i=" + btoa(JSON.stringify({ k: fbCfg.apiKey, p: fbCfg.projectId, a: fbCfg.appId })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+let invitoRotto = false;
+if (/^#i=/.test(location.hash) && !firebaseConfig.apiKey) {
+  const inv = leggiInvito(location.hash);
+  if (!inv) { invitoRotto = true; togliInvito(); }
+  else if (!cfgDispositivo || (cfgDispositivo.projectId !== inv.projectId && confirm(`Questo dispositivo è già collegato al progetto "${cfgDispositivo.projectId}". Vuoi passare a "${inv.projectId}"? I dati nel cloud non si toccano.`))) {
+    cfgDispositivo = inv; try { localStorage.setItem("fin:firebaseConfig", JSON.stringify(inv)); } catch {}
+  } else if (cfgDispositivo.projectId !== inv.projectId) togliInvito();
+}
 const fbCfg = firebaseConfig.apiKey ? firebaseConfig : cfgDispositivo;
 const usaFirebase = !!(fbCfg && fbCfg.apiKey);
 let fb = null;
 
 function estraiConfig(txt) {
+  const inv = leggiInvito(txt); if (inv) return inv;
   const g = (k) => { const m = txt.match(new RegExp(k + `\\s*[:=]\\s*["']([^"']+)["']`)); return m ? m[1].trim() : null; };
   const c = { apiKey: g("apiKey"), authDomain: g("authDomain"), projectId: g("projectId"), appId: g("appId") };
   if (!c.apiKey || !c.projectId || !c.appId) throw new Error("Non trovo apiKey, projectId e appId nel testo incollato. Copia tutto il blocco firebaseConfig dalla console.");
@@ -316,14 +339,27 @@ const store = {
     ]);
     const app = initializeApp(fbCfg);
     const db = fs.initializeFirestore(app, { localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager() }) });
-    fb = { auth: auth.getAuth(app), db, a: auth, f: fs };
+    fb = { auth: auth.getAuth(app), db, a: auth, f: fs }; fb.auth.languageCode = "it";
   },
   onAuth(cb) {
     if (!usaFirebase) { cb({ uid: "locale" }); return; }
     fb.a.onAuthStateChanged(fb.auth, cb);
   },
   async login(email, pw) { await fb.a.signInWithEmailAndPassword(fb.auth, email, pw); },
-  async logout() { await fb.a.signOut(fb.auth); },
+  async logout() {
+    // prima carico quanto è rimasto in coda, poi tolgo la copia locale: il dispositivo può essere condiviso
+    const inviato = await Promise.race([fb.f.waitForPendingWrites(fb.db).then(() => true, () => false), new Promise((r) => setTimeout(() => r(false), 5000))]);
+    if (!inviato) { S.msg = { tipo: "err", testo: "Ci sono modifiche non ancora salvate online. Controlla la connessione e riprova a uscire." }; render(); return; }
+    await fb.a.signOut(fb.auth);
+    try { await fb.f.terminate(fb.db); await fb.f.clearIndexedDbPersistence(fb.db); } catch (e) { console.warn(e); }
+    location.reload();
+  },
+  async mailPassword(email) { await fb.a.sendPasswordResetEmail(fb.auth, email); },
+  // prova a leggere l'area di un altro utente: con le regole giuste Firebase deve rifiutare
+  async regoleOk() {
+    try { await fb.f.getDocFromServer(fb.f.doc(fb.db, "users", "controllo-regole", "config", "main")); return false; }
+    catch (e) { if (e.code === "permission-denied") return true; throw e; }
+  },
   path(...p) { return ["users", S.user.uid, ...p]; },
   async get(...p) {
     if (!usaFirebase) { const v = localStorage.getItem("fin:" + p.join("/")); return v ? JSON.parse(v) : null; }
@@ -394,22 +430,30 @@ const pulisci = (s) => String(s || "").replace(/\s*Carta N\..*$/i, "").replace(/
   .replace(/\s*Mand[a-z]*\s+[A-Z0-9]+.*$/i, "").replace(/\s+IT$/i, "").replace(/\s{2,}/g, " ").trim();
 
 function parseWorkbook(buf) {
-  const wb = XLSX.read(buf, { cellDates: true });
+  // nei CSV italiani 12,50 e 05/09 vanno letti come testo, altrimenti diventano 1250 e 9 maggio
+  const b = new Uint8Array(buf), excel = (b[0] === 0x50 && b[1] === 0x4b) || (b[0] === 0xd0 && b[1] === 0xcf);
+  let wb;
+  if (excel) wb = XLSX.read(buf, { cellDates: true });
+  else { let t; try { t = new TextDecoder("utf-8", { fatal: true }).decode(b); } catch { t = new TextDecoder("windows-1252").decode(b); }
+    wb = XLSX.read(t.replace(/^\ufeff/, ""), { type: "string", raw: true, cellDates: true }); }
   const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, blankrows: false, defval: null });
   let saldo = null;
   for (let i = 0; i < Math.min(rows.length, 25); i++) {
     const m = (rows[i] || []).map((c) => String(c ?? "")).join(" ").match(/Saldo\s+Finale\s*:?\s*(-?[\d.,]+)/i);
     if (m) { saldo = parseNum(m[1]); break; }
   }
+  // "Importo (EUR)", "Data movimento", "Dare"… ricondotti ai nomi che conosco
+  const col = (h) => { const n = norm(h).replace(/(ineuro|euro|eur)$/, "");
+    return { datamovimento: "dataoperazione", dataregistrazione: "datacontabile", dataoper: "dataoperazione", valuta: "datavaluta", avere: "accrediti", accredito: "accrediti", importoaccrediti: "accrediti", dare: "addebiti", addebito: "addebiti", importoaddebiti: "addebiti", importomovimento: "importo", importooperazione: "importo", descrizioneoperazione: "descrizione", descrizionemovimento: "descrizione", descrizioneestesa: "descrizionecompleta", dettagli: "descrizionecompleta", operazione: "tipooperazione" }[n] || n; };
   let hi = -1;
   for (let i = 0; i < Math.min(rows.length, 40); i++) {
-    const c = (rows[i] || []).map(norm), has = (re) => c.some((x) => re.test(x));
+    const c = (rows[i] || []).map(col), has = (re) => c.some((x) => re.test(x));
     if ((has(/^dataoperazione$|^datavaluta$|^data$|^datacontabile$/)) && has(/^entrate$|^uscite$|^importo$|^addebiti$|^accrediti$/)) { hi = i; break; }
   }
-  if (hi < 0) throw new Error("Non trovo l'intestazione delle colonne (Data_Operazione / Entrate / Uscite).");
+  if (hi < 0) throw new Error("Non riconosco le colonne: nel file servono una riga con i titoli, la data e l'importo (o entrate e uscite).");
   const idx = {};
   rows[hi].forEach((h, i) => {
-    const n = norm(h);
+    const n = col(h);
     if (/^dataoperazione$|^datacontabile$|^data$/.test(n) && idx.dataOp === undefined) idx.dataOp = i;
     else if (/^datavaluta$/.test(n)) idx.dataVal = i;
     else if (/^entrate$|^accrediti$/.test(n)) idx.entrate = i;
@@ -769,7 +813,7 @@ const TABS = [["oggi","Mese",I.oggi],["movimenti","Movimenti",I.mov],["analisi",
 function vistaSetup() {
   return `<div class="login">
     <h1>Collega Firebase</h1>
-    <p class="help">Nella console Firebase: <em>Project settings → Your apps → la tua app Web</em>. Copia tutto il blocco <span class="mono">firebaseConfig</span> e incollalo qui. Resta salvato su questo dispositivo: va fatto una volta per ogni dispositivo.</p>
+    <p class="help">Hai ricevuto un <strong>link d'invito</strong>? Incollalo qui sotto. Altrimenti, nella console Firebase: <em>Project settings → Your apps → la tua app Web</em>. Copia tutto il blocco <span class="mono">firebaseConfig</span> e incollalo qui. Resta salvato su questo dispositivo: va fatto una volta per ogni dispositivo.</p>
     ${S.msg ? `<div class="msg ${S.msg.tipo}"><span>${esc(S.msg.testo)}</span></div>` : ""}
     <div class="grid">
       <textarea class="field mono" id="cfgTxt" rows="9" placeholder='const firebaseConfig = {
@@ -826,25 +870,39 @@ function renderSync() { const el = $("#sync"); if (el) el.textContent = S.sync; 
 function vistaLogin() {
   return `<div class="login">
     <h1>Finanze</h1>
-    <p class="help">Accedi con l'utente creato nella console Firebase.</p>
+    <p class="help">Accedi con la tua email. Al primo accesso tocca "Password dimenticata" per scegliere la tua password.</p>
     ${S.msg ? `<div class="msg ${S.msg.tipo}"><span>${esc(S.msg.testo)}</span></div>` : ""}
     <div class="grid">
       <input class="field" id="email" type="email" placeholder="Email" autocomplete="username">
       <input class="field" id="pw" type="password" placeholder="Password" autocomplete="current-password">
       <button class="btn solid" id="btnLogin">Entra</button>
-    </div></div>`;
+      <button class="btn" id="btnReset">Password dimenticata</button>
+    </div><p class="sub" style="margin-top:16px">Progetto collegato: <span class="mono">${esc(fbCfg?.projectId)}</span></p></div>`;
+}
+const erroreAuth = (e, base) => e.code === "auth/network-request-failed" ? "Non c'è connessione. Riprova tra poco." : e.code === "auth/too-many-requests" ? "Troppi tentativi: aspetta qualche minuto e riprova." : base;
+async function inviaMailPassword(email) {
+  try { await store.mailPassword(email); }
+  catch (e) { if (e.code !== "auth/user-not-found") return { tipo: "err", testo: erroreAuth(e, "Non sono riuscito a inviare l'email. Controlla l'indirizzo.") }; }
+  return { tipo: "ok", testo: `Se ${email} ha un account, tra poco arriva un'email per scegliere la password. Controlla anche lo spam.` };
 }
 function bindLogin() {
   $("#btnLogin").onclick = async () => {
-    try { S.msg = null; await store.login($("#email").value.trim(), $("#pw").value); }
-    catch (e) { S.msg = { tipo: "err", testo: "Accesso non riuscito: controlla email e password." }; render(); }
+    const email = $("#email").value.trim();
+    try { S.msg = null; await store.login(email, $("#pw").value); }
+    catch (e) { S.msg = { tipo: "err", testo: erroreAuth(e, "Accesso non riuscito: controlla email e password.") }; render(); $("#email").value = email; }
+  };
+  $("#btnReset").onclick = async () => {
+    const email = $("#email").value.trim();
+    if (!/^\S+@\S+\.\S+$/.test(email)) S.msg = { tipo: "err", testo: "Scrivi prima la tua email qui sotto." };
+    else S.msg = await inviaMailPassword(email);
+    render(); $("#email").value = email;
   };
   $("#pw").onkeydown = (e) => { if (e.key === "Enter") $("#btnLogin").click(); };
 }
 
 /* ---- vista MESE ---- */
 function vistaOggi() {
-  if (!Object.keys(S.mesi).length) return `<div class="card"><div class="center">Nessun movimento ancora.<br>Carica il primo export dalla banca.</div><div class="btns" style="justify-content:center"><button class="btn solid" data-act="wiz">Inizia</button></div></div>`;
+  if (!Object.keys(S.mesi).length) return `<div class="card"><div class="center" style="padding-bottom:16px"><strong style="color:var(--ink);font-size:17px">Cominciamo dai movimenti</strong><br>Da quale banca li esporti?</div><div class="btns" style="justify-content:center"><button class="btn solid" data-act="banca" data-b="fineco">Fineco</button><button class="btn" data-act="banca" data-b="altra">Un'altra banca</button></div></div>`;
   const ym = S.mese, r = riepilogo(ym), corrente = ym === ymOggi(), oggiIso = oggi();
   const giorniTot = giorniNelMese(ym), giornoOggi = corrente ? +oggiIso.slice(8) : giorniTot, giorniResidui = corrente ? giorniTot - giornoOggi : 0;
   const netto = r.entrate - r.uscite, media = mediaMensile();
@@ -1278,6 +1336,22 @@ const STRUMENTI = {
   ms: { n: "MSCI World", d: "iShares Core MSCI World, paesi sviluppati", c: "var(--p1)", sim: "EUNL.DEX" },
   xe: { n: "Monetario XEON", d: "Xtrackers Overnight, segue il tasso euro a un giorno", c: "var(--muted)", sim: "XEON.DEX" },
 };
+// quale strumento è il PAC di chi usa l'app: scelto a mano, oppure riconosciuto dalle rate
+const ISIN = { fam: /LU0575777387|FAM PARK/i, sp: /IE00B5BMR087/i, vw: /IE00BK5BQT80/i, ms: /IE00B4L5Y983/i, xe: /LU0290358497/i };
+function mioFondo() {
+  const f = S.cfg.fondo; if (f) return f.k;
+  for (const t of tutti()) if (t.importo < 0 && isRisparmio(categoria(t))) for (const k in ISIN) if (ISIN[k].test(t.esercente)) return k;
+  return null;
+}
+const chiaviPac = () => { const m = mioFondo(); return Object.keys(STRUMENTI).filter((k) => k !== "fam" || m === "fam"); };
+const nomeStr = (k) => k === "fam" ? "Il tuo fondo" : STRUMENTI[k].n + (k === mioFondo() ? " (il tuo)" : "");
+const pacVisti = () => S.cfg.pacVisti || [...new Set([mioFondo(), "sp", "vw"])].filter((k) => STRUMENTI[k]);
+function cardFondo() {
+  const m = mioFondo(), sc = S.cfg.fondo;
+  return `<div class="card"><h2>In cosa investe il tuo PAC</h2>${m ? "" : `<p class="help">Sceglilo per vedere il tuo investimento nel confronto.</p>`}
+    <select class="field" id="fondoSel"><option value="" ${m ? "" : "selected"}>Non impostato</option>${Object.entries(STRUMENTI).map(([k, x]) => `<option value="${k}" ${m === k ? "selected" : ""}>${esc(k === "fam" ? "Core Series FAM Park (Fineco)" : `${x.n}: ${x.d}`)}</option>`).join("")}<option value="altro" ${m === "altro" ? "selected" : ""}>Un altro fondo o ETF</option></select>
+    ${m === "altro" ? `<div class="grid" style="margin-top:9px"><input class="field" id="fondoNome" placeholder="Nome del fondo" value="${esc(sc?.nome || "")}"><div class="sub">Non ho i suoi prezzi storici: nel confronto uso il valore reale che inserisci qui sopra.</div></div>` : ""}</div>`;
+}
 let cachePrezzi = null;
 function prezzi() {
   const chi = JSON.stringify(S.cfg.prezzi || {}); if (cachePrezzi?.chi === chi) return cachePrezzi.p;
@@ -1318,37 +1392,37 @@ function cardValorePac() {
   const r = S.cfg.risparmi, ora = risparmiAttuali().importo;
   return `<div class="card"><h2>Valore reale del PAC</h2>
     <div class="big num">${r ? eur(ora) : "Da inserire"}</div>
-    <p class="help" style="margin-top:4px">${r ? `Avevi inserito ${eur(r.importo)} al ${dataIt(r.data)}. Le rate successive si sommano da sole.` : "Copia il controvalore che vedi oggi nell'app Fineco. Le rate successive si sommeranno da sole."}</p>
-    <div class="grid c2"><label class="sub">Valore oggi in Fineco €<input class="field num" id="pvImporto" inputmode="decimal" placeholder="Es. 3.250,40"></label><label class="sub">Alla data<input class="field" id="pvData" type="date" max="${oggi()}" value="${oggi()}"></label></div>
+    <p class="help" style="margin-top:4px">${r ? `Avevi inserito ${eur(r.importo)} al ${dataIt(r.data)}. Le rate successive si sommano da sole.` : "Copia il controvalore che vedi oggi nell'app della banca. Le rate successive si sommeranno da sole."}</p>
+    <div class="grid c2"><label class="sub">Valore di oggi €<input class="field num" id="pvImporto" inputmode="decimal" placeholder="Es. 3.250,40"></label><label class="sub">Alla data<input class="field" id="pvData" type="date" max="${oggi()}" value="${oggi()}"></label></div>
     <div class="btns" style="margin-top:10px"><button class="btn solid" data-act="pacValore">Salva valore</button></div></div>`;
 }
 function vistaPac() {
-  const r = confrontoPac(), testa = `<div class="row" style="margin-bottom:10px"><button class="btn sm" data-act="pacIndietro">‹ Patrimonio</button></div>${cardValorePac()}`;
+  const r = confrontoPac(), testa = `<div class="row" style="margin-bottom:10px"><button class="btn sm" data-act="pacIndietro">‹ Patrimonio</button></div>${cardValorePac()}${cardFondo()}`;
   if (!r) return testa + `<div class="card"><div class="center">Non trovo versamenti nel PAC. Assegna la categoria Investimenti alle rate.</div></div>`;
-  const on = S.cfg.pacVisti || ["fam", "sp", "vw"], vis = on.filter((k) => r.ris[k]), f = r.ris.fam;
-  const righe = Object.keys(STRUMENTI).filter((k) => r.ris[k]).sort((a, b) => r.ris[b].oggi - r.ris[a].oggi);
+  const mio = mioFondo(), chiavi = chiaviPac(), on = pacVisti().filter((k) => chiavi.includes(k)), vis = on.filter((k) => r.ris[k]), f = r.ris[mio];
+  const righe = chiavi.filter((k) => r.ris[k]).sort((a, b) => r.ris[b].oggi - r.ris[a].oggi);
   const sgn = (v) => `${v >= 0 ? "+" : ""}${eur0(v)}`, sp = r.ris.sp, x = S.cfg.pacPrima || {};
   const reale = S.cfg.risparmi ? risparmiAttuali().importo : null, ult = r.mesi[r.mesi.length - 1];
   return testa + `<div class="card hero"><div class="l">Versati nel PAC da ${meseLabel(r.mesi[0])}</div><div class="v num">${eur0(r.totale)}</div>
-      <div class="n num">${f ? `Nel tuo fondo oggi varrebbero circa <strong>${eur0(f.oggi)}</strong> (${sgn(f.gua)}).` : ""}${sp ? ` Nell'S&P 500 <strong>${eur0(sp.oggi)}</strong> (${sgn(sp.gua)}).` : ""}</div></div>
-    ${reale !== null && Math.abs(reale - (f?.oggi || r.totale)) > r.totale * 0.1 ? `<div class="card"><div class="sub">Il valore reale che hai inserito è ${eur0(reale)}, diverso da quello calcolato sui versamenti che conosco. Se il PAC è partito prima, indicalo in fondo alla pagina.</div></div>` : ""}
+      <div class="n num">${f ? `Nel tuo fondo oggi varrebbero circa <strong>${eur0(f.oggi)}</strong> (${sgn(f.gua)}).` : ""}${sp && mio !== "sp" ? ` Nell'S&P 500 <strong>${eur0(sp.oggi)}</strong> (${sgn(sp.gua)}).` : ""}</div></div>
+    ${reale !== null && mio !== "altro" && Math.abs(reale - (f?.oggi || r.totale)) > r.totale * 0.1 ? `<div class="card"><div class="sub">Il valore reale che hai inserito è ${eur0(reale)}, diverso da quello calcolato sui versamenti che conosco. Se il PAC è partito prima, indicalo in fondo alla pagina.</div></div>` : ""}
     <div class="card"><h2>Stessi versamenti, investimenti diversi</h2><p class="help">Guadagno o perdita rispetto a quanto hai versato. Sotto lo zero saresti in perdita.</p>
-      <div class="sugg" style="margin:0 0 12px">${Object.entries(STRUMENTI).map(([k, s]) => `<button class="chip ${on.includes(k) ? "on" : ""}" data-act="pacVedi" data-k="${k}" ${r.ris[k] ? "" : "disabled style=\"opacity:.45\""}>${esc(s.n)}</button>`).join("")}</div>
-      ${graficoLinee(vis.length ? vis.map((k) => ({ v: r.ris[k].v.map((v, i) => v - r.versato[i]), c: STRUMENTI[k].c })) : [{ v: r.versato.map(() => 0), c: "var(--line)" }], r.mesi.map(mCorto), r.mesi.map((m, i) => `${meseLabel(m)}\nVersato ${eur0(r.versato[i])}${vis.map((k) => `\n${STRUMENTI[k].n} ${eur0(r.ris[k].v[i])} (${sgn(r.ris[k].v[i] - r.versato[i])})`).join("")}`), 240)}
-      ${legenda(vis.map((k) => [esc(STRUMENTI[k].n), STRUMENTI[k].c, 1]))}</div>
-    <div class="card"><h2>Quanto avresti oggi</h2>${righe.map((k) => { const y = r.ris[k], s = STRUMENTI[k];
-      return `<div style="padding:11px 0;border-top:1px solid var(--soft)"><div class="row"><span style="display:flex;align-items:center;gap:8px;min-width:0"><i class="dot" style="background:${s.c}"></i><strong>${esc(s.n)}</strong></span><span class="num" style="white-space:nowrap"><strong>${eur0(y.oggi)}</strong> <span class="${y.gua >= 0 ? "in" : "out"}">${sgn(y.gua)}</span></span></div>
+      <div class="sugg" style="margin:0 0 12px">${chiavi.map((k) => [k, STRUMENTI[k]]).map(([k, s]) => `<button class="chip ${on.includes(k) ? "on" : ""}" data-act="pacVedi" data-k="${k}" ${r.ris[k] ? "" : "disabled style=\"opacity:.45\""}>${esc(nomeStr(k))}</button>`).join("")}</div>
+      ${graficoLinee(vis.length ? vis.map((k) => ({ v: r.ris[k].v.map((v, i) => v - r.versato[i]), c: STRUMENTI[k].c })) : [{ v: r.versato.map(() => 0), c: "var(--line)" }], r.mesi.map(mCorto), r.mesi.map((m, i) => `${meseLabel(m)}\nVersato ${eur0(r.versato[i])}${vis.map((k) => `\n${nomeStr(k)} ${eur0(r.ris[k].v[i])} (${sgn(r.ris[k].v[i] - r.versato[i])})`).join("")}`), 240)}
+      ${legenda(vis.map((k) => [esc(nomeStr(k)), STRUMENTI[k].c, 1]))}</div>
+    <div class="card"><h2>Quanto avresti oggi</h2>${mio === "altro" && reale !== null ? `<div style="padding:11px 0"><div class="row"><span style="display:flex;align-items:center;gap:8px;min-width:0"><i class="dot" style="background:var(--inv)"></i><strong>${esc(S.cfg.fondo?.nome || "Il tuo fondo")}</strong></span><span class="num" style="white-space:nowrap"><strong>${eur0(reale)}</strong> <span class="${reale >= r.totale ? "in" : "out"}">${sgn(reale - r.totale)}</span></span></div><div class="sub" style="margin-top:3px">Valore reale inserito da te. Il guadagno è giusto solo se qui sotto ci sono tutte le rate, anche quelle più vecchie.</div></div>` : ""}${righe.map((k) => { const y = r.ris[k], s = STRUMENTI[k];
+      return `<div style="padding:11px 0;border-top:1px solid var(--soft)"><div class="row"><span style="display:flex;align-items:center;gap:8px;min-width:0"><i class="dot" style="background:${s.c}"></i><strong>${esc(nomeStr(k))}</strong></span><span class="num" style="white-space:nowrap"><strong>${eur0(y.oggi)}</strong> <span class="${y.gua >= 0 ? "in" : "out"}">${sgn(y.gua)}</span></span></div>
         <div class="row sub num" style="margin-top:3px;align-items:flex-start"><span>${esc(s.d)}</span><span style="text-align:right;flex:none">calo peggiore ${Math.round(y.calo * 100)}%</span></div></div>`; }).join("")}
-      ${Object.keys(STRUMENTI).filter((k) => !r.ris[k]).map((k) => `<div class="sub" style="padding:9px 0;border-top:1px solid var(--soft)">${esc(STRUMENTI[k].n)}: i miei dati partono da ${meseLabel(SERIE_PREZZI.da[k])}, dopo l'inizio del tuo PAC.</div>`).join("")}
-      <div class="note">Il tuo fondo è monetario: rende poco ma non oscilla quasi. Gli altri, tranne il monetario XEON, sono tutti azioni: il "calo peggiore" (dal 2020, sui valori di fine mese) dice quanto avresti potuto vederli scendere. I rendimenti passati non dicono come andrà.</div>
-      <div class="sub" style="margin-top:8px">Stima su prezzi di fine mese in euro, senza commissioni d'acquisto, bollo e tasse sui guadagni. La quota del tuo fondo è ricostruita dai rendimenti pubblicati.</div></div>
+      ${chiavi.filter((k) => !r.ris[k]).map((k) => `<div class="sub" style="padding:9px 0;border-top:1px solid var(--soft)">${esc(nomeStr(k))}: i miei dati partono da ${meseLabel(SERIE_PREZZI.da[k])}, dopo l'inizio del tuo PAC.</div>`).join("")}
+      <div class="note">${mio === "fam" ? "Il tuo fondo è monetario: rende poco ma non oscilla quasi. Gli altri, tranne il monetario XEON, sono tutti azioni:" : "S&P 500, Vanguard All-World e MSCI World sono tutti azioni, il monetario XEON invece rende poco e non oscilla quasi:"} il "calo peggiore" (dal 2020, sui valori di fine mese) dice quanto avresti potuto vederli scendere. I rendimenti passati non dicono come andrà.</div>
+      <div class="sub" style="margin-top:8px">Stima su prezzi di fine mese in euro, senza commissioni d'acquisto, bollo e tasse sui guadagni.${mio === "fam" ? " La quota del tuo fondo è ricostruita dai rendimenti pubblicati." : ""}</div></div>
     <div class="card"><h2>Il PAC è iniziato prima?</h2><p class="help">Nell'archivio vedo versamenti dal ${dataIt(tutti().filter((t) => !t.inSospeso && t.importo < 0 && isRisparmio(categoria(t))).map((t) => t.data).sort()[0] || oggi())}. Se avevi già iniziato, aggiungo le rate precedenti.</p>
       <div class="grid c2"><label class="sub">Primo versamento<input class="field" type="month" id="ppDal" min="2020-01" value="${x.dal || ""}"></label><label class="sub">Rata mensile €<input class="field num" id="ppQuota" inputmode="decimal" value="${x.quota || 200}"></label></div>
       <div class="btns" style="margin-top:10px"><button class="btn" data-act="pacPrima">Salva</button>${x.dal ? `<button class="btn" data-act="pacPrimaTogli">Togli</button>` : ""}</div></div>
     <div class="card"><h2>Prezzi <small>fino a ${meseLabel(ultimoPrezzo("vw"))}</small></h2>
       <p class="help">Per aggiornarli da solo, l'app può usare Alpha Vantage: la chiave gratuita si richiede in un minuto con la tua email. In alternativa scrivi i prezzi a mano una volta al mese.</p>
       <div class="grid"><input class="field mono" id="avKey" placeholder="Chiave Alpha Vantage" autocomplete="off" value="${esc(S.cfg.avKey || "")}"><div class="btns"><button class="btn solid" data-act="pacAggiorna">Aggiorna prezzi</button><a class="btn" href="https://www.alphavantage.co/support/#api-key" target="_blank" rel="noopener noreferrer">Richiedi la chiave</a></div></div>
-      <details style="margin-top:10px"><summary>Inserisci i prezzi a mano</summary><div class="grid c2" style="margin-top:8px">${Object.entries(STRUMENTI).map(([k, s]) => `<label class="sub">${esc(s.n)}, prezzo oggi €<input class="field num" data-prezzo="${k}" inputmode="decimal" placeholder="${String(prezzi()[k][ultimoPrezzo(k)]).replace(".", ",")}"></label>`).join("")}</div><button class="btn" data-act="pacManuale" style="margin-top:10px">Salva prezzi</button></details></div>`;
+      <details style="margin-top:10px"><summary>Inserisci i prezzi a mano</summary><div class="grid c2" style="margin-top:8px">${chiavi.map((k) => [k, STRUMENTI[k]]).map(([k, s]) => `<label class="sub">${esc(s.n)}, prezzo oggi €<input class="field num" data-prezzo="${k}" inputmode="decimal" placeholder="${String(prezzi()[k][ultimoPrezzo(k)]).replace(".", ",")}"></label>`).join("")}</div><button class="btn" data-act="pacManuale" style="margin-top:10px">Salva prezzi</button></details></div>`;
 }
 async function aggiornaPrezzi() {
   const key = S.cfg.avKey, nuovi = JSON.parse(JSON.stringify(S.cfg.prezzi || {})); let ok = 0, err = "";
@@ -1436,6 +1510,7 @@ function simRisultato() {
 }
 
 /* ---- procedura guidata Fineco ---- */
+const altraBanca = () => S.cfg.banca === "altra";
 const FINECO_HOME = "https://it.finecobank.com/";
 const ultimoContab = () => tutti().reduce((a, t) => (!t.inSospeso && !manuale(t) && t.data > a ? t.data : a), "");
 const giornoPiu = (iso, n) => { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return isoDate(d); };
@@ -1445,16 +1520,16 @@ function bannerAggiorna() {
   return `<div class="card"><div class="row"><div><strong>Movimenti fermi a ${g} giorni fa</strong><div class="sub">L'ultimo è del ${dataIt(u)}.</div></div><button class="btn sm solid" data-act="wiz">Aggiorna</button></div></div>`;
 }
 function vistaWizard() {
-  const u = ultimoContab(), da = u ? giornoPiu(u, -10) : `${+oggi().slice(0, 4)}-01-01`, a = oggi(), url = S.cfg.finecoUrl || FINECO_HOME;
+  const u = ultimoContab(), da = u ? giornoPiu(u, -10) : `${+oggi().slice(0, 4)}-01-01`, a = oggi(), altra = altraBanca(), url = S.cfg.finecoUrl || (altra ? "" : FINECO_HOME), B = altra ? "la tua banca" : "Fineco";
   const passo = (n, fatto, tit, corpo) => `<div class="step ${fatto ? "fatto" : ""}"><i>${fatto ? "✓" : n}</i><div><strong>${tit}</strong>${corpo}</div></div>`;
-  return `<div class="card"><h2>Aggiorna da Fineco <button class="link" data-act="wizChiudi">chiudi</button></h2>
-    ${passo(1, S.wizAperto, "Apri Fineco e accedi", `<div class="sub" style="margin:4px 0 10px">Si apre in un'altra pagina: questa resta qui ad aspettarti.</div><a class="btn solid" id="wizLink" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Apri Fineco</a>`)}
+  return `<div class="card"><h2>${altra ? "Aggiorna dalla banca" : "Aggiorna da Fineco"} <button class="link" data-act="wizChiudi">chiudi</button></h2>
+    ${passo(1, S.wizAperto, `Apri ${B} e accedi`, url ? `<div class="sub" style="margin:4px 0 10px">Si apre in un'altra pagina: questa resta qui ad aspettarti.</div><a class="btn solid" id="wizLink" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Apri ${B}</a>` : `<div class="sub" style="margin-top:4px">Dal sito o dall'app. Se salvi l'indirizzo qui sotto, la prossima volta trovi il pulsante.</div>`)}
     ${passo(2, false, "Cerca i movimenti del conto in queste date", `<div class="sub" style="margin:4px 0 10px">${u ? `Parto da 10 giorni prima dell'ultimo movimento che hai (${dataIt(u)}), per recuperare quelli in attesa. I doppioni vengono scartati.` : "È il primo import: puoi scegliere anche una data più lontana."}</div>
       <div class="btns"><button class="btn" data-copia="${dataIt(da)}">Dal <strong class="num">${dataIt(da)}</strong></button><button class="btn" data-copia="${dataIt(a)}">Al <strong class="num">${dataIt(a)}</strong></button></div><div class="sub" style="margin-top:6px" id="copiato">Tocca una data per copiarla.</div>`)}
-    ${passo(3, false, "Esporta in Excel", `<div class="sub" style="margin-top:4px">Nella pagina dei movimenti scegli il formato Excel. Su iPhone e iPad il file finisce nell'app File, cartella Download, con un nome tipo <span class="mono">movements_${oggi().replaceAll("-", "")}.xlsx</span>.</div>`)}
+    ${passo(3, false, "Esporta in Excel", altra ? `<div class="sub" style="margin-top:4px">Scegli Excel o CSV, non PDF. Nel file servono almeno data, descrizione e importo. Il primo import con una banca nuova va controllato: confronta qualche movimento e il totale.</div>` : `<div class="sub" style="margin-top:4px">Nella pagina dei movimenti scegli il formato Excel. Su iPhone e iPad il file finisce nell'app File, cartella Download, con un nome tipo <span class="mono">movements_${oggi().replaceAll("-", "")}.xlsx</span>.</div>`)}
     ${passo(4, false, "Torna qui e carica il file", `<div style="margin-top:10px"><button class="btn solid" data-act="import">Scegli il file</button></div>`)}</div>
-    <div class="card"><details ${S.cfg.finecoUrl ? "" : ""}><summary>Apri direttamente la pagina dei movimenti</summary><p class="help" style="margin-top:8px">Quando sei nella pagina dei movimenti di Fineco, copia l'indirizzo dalla barra del browser e incollalo qui: dalla prossima volta il passo 1 apre quella.</p>
-      <div class="grid"><input class="field" id="wizUrl" type="url" placeholder="https://…finecobank.com/…" value="${esc(S.cfg.finecoUrl || "")}"><div><button class="btn" id="wizUrlSalva">Salva indirizzo</button></div></div></details></div>`;
+    <div class="card"><details ${S.cfg.finecoUrl ? "" : ""}><summary>Apri direttamente la pagina dei movimenti</summary><p class="help" style="margin-top:8px">Quando sei nella pagina dei movimenti, copia l'indirizzo dalla barra del browser e incollalo qui: dalla prossima volta il passo 1 apre quella.</p>
+      <div class="grid"><input class="field" id="wizUrl" type="url" placeholder="${altra ? "https://…" : "https://…finecobank.com/…"}" value="${esc(S.cfg.finecoUrl || "")}"><div><button class="btn" id="wizUrlSalva">Salva indirizzo</button></div></div></details><button class="link" data-act="banca" data-b="${altra ? "fineco" : "altra"}">${altra ? "Uso Fineco" : "Uso un'altra banca"}</button></div>`;
 }
 
 /* ---- eventi delle nuove viste ---- */
@@ -1486,13 +1561,15 @@ function bindNuovo() {
   su("#simSlide", "oninput", (el) => { S.sim.limite = +el.value; $("#simLimite").value = el.value; agg(); });
   su("#simDest", "onchange", (el) => { S.sim.dest = el.value; render(); });
   su("#simTasso", "oninput", (el) => { S.sim.tasso = Math.max(-50, Math.min(50, parseNum(el.value.replace("%", "").replace(",", ".")) || 0)); agg(); });
+  su("#fondoSel", "onchange", async (el) => { S.cfg.fondo = el.value ? { k: el.value, nome: S.cfg.fondo?.nome || "" } : { k: null }; S.cfg.pacVisti = null; await salvaCfg(); render(); });
+  su("#fondoNome", "onchange", async (el) => { S.cfg.fondo = { k: "altro", nome: el.value.trim() }; await salvaCfg(); render(); });
   su("#pStima", "onclick", () => { const ral = parseNum($("#pRal").value); if (ral > 0) $("#pMens").value = (ral * (1 / 13.5 - 0.005) / 12).toFixed(2).replace(".", ","); });
   su("#wizLink", "onclick", () => { S.wizAperto = true; setTimeout(render, 400); });
   document.querySelectorAll("[data-copia]").forEach((el) => el.onclick = async () => { try { await navigator.clipboard.writeText(el.dataset.copia); $("#copiato").textContent = `${el.dataset.copia} copiata.`; } catch { $("#copiato").textContent = "Copia non riuscita: scrivi la data a mano."; } });
   su("#wizUrlSalva", "onclick", async () => {
     const v = $("#wizUrl").value.trim(); let ok = !v;
-    try { const h = new URL(v); ok = h.protocol === "https:" && /(^|\.)finecobank\.com$/.test(h.hostname); } catch {}
-    if (!ok) { S.msg = { tipo: "err", testo: "Serve un indirizzo https di finecobank.com." }; render(); return; }
+    try { const h = new URL(v); ok = h.protocol === "https:" && (altraBanca() || /(^|\.)finecobank\.com$/.test(h.hostname)); } catch {}
+    if (!ok) { S.msg = { tipo: "err", testo: altraBanca() ? "Serve un indirizzo che inizi con https://." : "Serve un indirizzo https di finecobank.com." }; render(); return; }
     S.cfg.finecoUrl = v; await salvaCfg(); S.msg = { tipo: "ok", testo: v ? "Indirizzo salvato." : "Indirizzo rimosso." }; render();
   });
 }
@@ -1580,8 +1657,8 @@ function vistaAltro() {
   const periodo = n ? `${tutti().reduce((m, t) => t.data < m ? t.data : m, "9999")} → ${tutti().reduce((m, t) => t.data > m ? t.data : m, "0000")}` : "—";
   return `
     <div class="card"><h2>Aggiorna con un nuovo export</h2>
-      <p class="help">Scarica l'Excel dei movimenti dall'app Fineco (anche di metà mese, anche sovrapposto al precedente): i movimenti già presenti vengono riconosciuti, quelli in attesa sostituiti dalla versione definitiva, e il saldo si aggiorna.</p>
-      <div class="btns"><button class="btn solid" data-act="wiz">Procedura guidata Fineco</button><button class="btn" data-act="import">Ho già il file</button></div>
+      <p class="help">Scarica l'Excel dei movimenti dalla tua banca (anche di metà mese, anche sovrapposto al precedente): i movimenti già presenti vengono riconosciuti, quelli in attesa sostituiti dalla versione definitiva, e il saldo si aggiorna.</p>
+      <div class="btns"><button class="btn solid" data-act="wiz">${altraBanca() ? "Procedura guidata" : "Procedura guidata Fineco"}</button><button class="btn" data-act="import">Ho già il file</button></div>
       <div class="sub num" style="margin-top:12px;line-height:1.7"><strong>${n}</strong> movimenti in archivio · periodo ${periodo}${S.cfg.ultimoImport ? `<br>ultimo import ${new Date(S.cfg.ultimoImport).toLocaleString("it-IT")}` : ""}</div></div>
 
     <div class="card"><h2>Saldi reali</h2>
@@ -1617,10 +1694,17 @@ function vistaAltro() {
       ${S.cfg.regole.map((r, i) => `<div class="row" style="padding:8px 0;border-top:1px solid var(--soft);margin-top:${i ? 0 : 10}px"><span><span class="mono">${esc(r.match)}</span> <span class="mut">→</span> ${esc(r.cat)}</span><button class="link danger" data-act="regolaElimina" data-i="${i}">elimina</button></div>`).join("")}
       <details style="margin-top:12px"><summary>Cosa ha imparato finora</summary><div class="sub" style="margin-top:8px;line-height:1.7">${Object.entries(S.cfg.memoria.esatti).slice(-40).reverse().map(([k, c]) => `${esc(k)} → ${esc(c)}`).join("<br>") || "Ancora niente: conferma qualche categoria."}</div></details></div>
 
+    ${usaFirebase ? `<div class="card"><h2>Invita una persona</h2>
+      <p class="help">Ognuno ha il suo account e nell'app vede solo i propri dati. Chi possiede il progetto Firebase può però leggere i dati di tutti dalla console: dillo a chi inviti.</p>
+      <p class="help">Prima crea il suo utente in Firebase (Authentication → Users → Add user), poi mandale il link.</p>
+      <div class="btns"><button class="btn solid" data-act="invita">Crea link d'invito</button></div>
+      ${S.invito ? `<div class="grid" style="margin-top:12px"><input class="field mono" id="invitoTxt" readonly value="${esc(S.invito)}"><div class="btns"><button class="btn" data-act="invitoCopia">Copia</button>${navigator.share ? `<button class="btn" data-act="invitoManda">Condividi</button>` : ""}</div><div class="sub" id="invitoEsito">Regole di sicurezza verificate: i dati degli altri utenti sono bloccati.</div></div>` : ""}</div>` : ""}
+
     <div class="card"><h2>Backup e account</h2>
+      ${usaFirebase ? `<p class="help">Sei dentro come <strong>${esc(S.user.email || "")}</strong>.</p>` : ""}
       <p class="help">Il backup JSON contiene tutto: movimenti, categorie imparate, scadenze, budget, obiettivi.</p>
       <div class="btns"><button class="btn" data-act="backup">Scarica backup</button><button class="btn" data-act="ripristina">Ripristina backup</button>
-        ${usaFirebase ? `<button class="btn" data-act="logout">Esci</button>` : `<button class="btn" data-act="setup">Collega Firebase</button>`}<button class="btn warn" data-act="azzera">Svuota tutto</button></div>
+        ${usaFirebase ? `<button class="btn" data-act="cambiaPw">Cambia password</button><button class="btn" data-act="logout">Esci</button>` : `<button class="btn" data-act="setup">Collega Firebase</button>`}<button class="btn warn" data-act="azzera">Svuota tutto</button></div>
       ${usaFirebase && cfgDispositivo ? `<p class="help" style="margin:12px 0 0">Collegato al progetto <span class="mono">${esc(fbCfg.projectId)}</span>. <button class="link" data-act="scollega">Scollega questo dispositivo</button></p>` : ""}</div>`;
 }
 
@@ -1681,8 +1765,17 @@ function renderKeepFocus(selector) { const pos = $(selector)?.selectionStart; re
 async function azione(act, d) {
   switch (act) {
     case "chiudiMsg": S.msg = null; render(); break;
+    case "cambiaPw": S.msg = await inviaMailPassword(S.user.email); window.scrollTo(0, 0); render(); break;
+    case "invita": {
+      try {
+        if (await store.regoleOk()) { S.invito = creaInvito(); S.msg = null; render(); $("#invitoTxt").scrollIntoView({ block: "center" }); return; }
+        S.msg = { tipo: "err", testo: "Le regole di Firestore lasciano leggere i dati di tutti. Pubblica quelle del file firestore.rules (Firestore → Rules) prima di invitare qualcuno." };
+      } catch { S.msg = { tipo: "err", testo: "Non riesco a controllare le regole di sicurezza. Verifica la connessione e riprova." }; }
+      window.scrollTo(0, 0); render(); break; }
+    case "invitoCopia": try { await navigator.clipboard.writeText(S.invito); $("#invitoEsito").textContent = "Link copiato."; } catch { $("#invitoTxt").select(); $("#invitoEsito").textContent = "Copia non riuscita: tieni premuto sul link per copiarlo."; } break;
+    case "invitoManda": try { await navigator.share({ title: "Finanze", text: "Aprilo in Safari, poi aggiungilo alla schermata Home.", url: S.invito }); } catch {} break;
     case "setup": S.setup = true; S.msg = null; render(); break;
-    case "scollega": if (confirm("Rimuovo la configurazione Firebase da questo dispositivo. I dati nel cloud restano intatti.")) { localStorage.removeItem("fin:firebaseConfig"); location.reload(); } break;
+    case "scollega": if (confirm("Rimuovo la configurazione Firebase da questo dispositivo. I dati nel cloud restano intatti.")) { localStorage.removeItem("fin:firebaseConfig"); togliInvito(); location.reload(); } break;
     case "import": $("#fileXlsx").click(); break;
     case "ripristina": $("#fileJson").click(); break;
     case "vaiCoda": S.tab = "movimenti"; window.scrollTo(0, 0); render(); break;
@@ -1715,7 +1808,7 @@ async function azione(act, d) {
     case "patApriVista": S.wiz = false; S.pat = true; S.pacView = false; S.patForm = null; S.msg = null; window.scrollTo(0, 0); render(); break;
     case "pacApri": S.pacView = true; S.msg = null; window.scrollTo(0, 0); render(); break;
     case "pacIndietro": S.pacView = false; S.msg = null; window.scrollTo(0, 0); render(); break;
-    case "pacVedi": { const v = S.cfg.pacVisti || ["fam", "sp", "vw"]; S.cfg.pacVisti = v.includes(d.k) ? v.filter((k) => k !== d.k) : [...v, d.k]; await salvaCfg(); render(); break; }
+    case "pacVedi": { const v = pacVisti(); S.cfg.pacVisti = v.includes(d.k) ? v.filter((k) => k !== d.k) : [...v, d.k]; await salvaCfg(); render(); break; }
     case "pacPrima": { const dal = $("#ppDal").value, quota = parseNum($("#ppQuota").value);
       if (!dal || dal < "2020-01" || !(quota > 0)) S.msg = { tipo: "err", testo: "Servono un mese dal 2020 in poi e la rata." }; else { S.cfg.pacPrima = { dal, quota }; await salvaCfg(); S.msg = { tipo: "ok", testo: "Versamenti precedenti aggiunti al confronto." }; }
       window.scrollTo(0, 0); render(); break; }
@@ -1748,6 +1841,7 @@ async function azione(act, d) {
     case "vaiAnalisi": S.tab = "analisi"; S.periodo = "mese"; window.scrollTo(0, 0); render(); break;
     case "periodo": S.periodo = d.p; if (d.p === "custom" && !S.da) { const m = mesiDisponibili(); S.da = m[m.length - 1]; S.a = m[0]; } render(); break;
     case "wiz": S.pat = false; S.wiz = true; S.msg = null; window.scrollTo(0, 0); render(); break;
+    case "banca": S.cfg.banca = d.b; S.cfg.finecoUrl = ""; S.wizAperto = false; await salvaCfg(); S.wiz = true; S.pat = false; window.scrollTo(0, 0); render(); break;
     case "wizChiudi": S.wiz = false; S.wizAperto = false; render(); break;
     case "simProponi": S.sim = { ...S.sim, tipo: d.t, chiave: d.k, limite: +d.l }; render(); break;
     case "limSalva": { const e = effettoLimite(S.sim); if (!S.sim.chiave || !e.nMov) { S.msg = { tipo: "err", testo: "Scegli prima una spesa che compaia nei tuoi movimenti." }; render(); return; }
@@ -1800,11 +1894,22 @@ async function azione(act, d) {
   $("#app").innerHTML = `<div class="center">Avvio…</div>`;
   try { await store.init(); }
   catch (e) { $("#app").innerHTML = `<div class="login"><h1>Finanze</h1><div class="msg err"><span>Firebase non raggiungibile: ${esc(e.message)}. Controlla la configurazione in index.html.</span></div></div>`; return; }
+  const vuoto = { ...S, mesi: {} };
+  if (invitoRotto) S.msg = { tipo: "err", testo: "Il link d'invito non è completo: fattelo rimandare." };
   store.onAuth(async (u) => {
-    S.user = u; S.cfg = null; render();
-    if (u) { try { await caricaTutto(); } catch (e) { S.msg = { tipo: "err", testo: "Errore nel caricamento: " + e.message }; S.cfg = S.cfg || CFG_DEFAULT(); S.scad = S.scad || { items: [] }; S.ob = S.ob || { items: [] }; }
-      render(); }
+    const msg = S.msg; Object.assign(S, vuoto, { mesi: {}, invito: null, msg: u ? null : msg, user: u });
+    if (invitoRotto) S.msg = msg;
+    render(); if (u) await avviaUtente();
   });
+  async function avviaUtente() {
+    try { await caricaTutto(); render(); }
+    catch (e) {
+      // senza i dati veri non si entra: un salvataggio sopra dati vuoti li cancellerebbe
+      console.warn(e); S.cfg = null;
+      $("#app").innerHTML = `<div class="login"><h1>Dati non caricati</h1><p class="help">${e.code === "permission-denied" ? "Firebase ha rifiutato l'accesso: vanno pubblicate le regole del file firestore.rules." : "Controlla la connessione e riprova. I tuoi dati sono al sicuro."}</p><button class="btn solid" id="btnRiprova">Riprova</button></div>`;
+      $("#btnRiprova").onclick = () => location.reload();
+    }
+  }
 })();
 </script>
 </body>
